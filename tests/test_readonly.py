@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import ast
 import os
-import pty
 import select
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -120,8 +120,11 @@ def test_tcp_writes_transmit_nothing(transport):
         capture.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pseudo-terminal for a virtual serial pair")
 @pytest.mark.parametrize("framing", ["rtu", "ascii"])
 def test_serial_writes_transmit_nothing(framing):
+    import pty
+
     master, slave = pty.openpty()
     name = os.ttyname(slave)
     received = bytearray()

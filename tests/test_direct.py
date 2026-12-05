@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-import pty
+import sys
 
 import pytest
 import serial
@@ -115,12 +115,15 @@ def test_autodetect_can_be_cancelled_before_the_next_probe():
     assert cancelled["n"] >= 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pseudo-terminal for a virtual serial pair")
 def test_real_serial_device_at_an_unusual_baud_and_id():
     """The virtual port answers only at 19200, and only slave 17 exists.
 
     A PTY rejects an exclusive open at 8E1, so even parity is covered by the
     simulated-device test above. This one uses the real RTU client.
     """
+    import pty
+
     master, slave = pty.openpty()
     name = os.ttyname(slave)
     device = AirHandler()
