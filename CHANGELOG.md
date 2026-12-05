@@ -6,6 +6,7 @@ All notable changes to Modbus MAP are listed here. The version in the app is the
 
 - Test connection reports "Port is busy" when macOS says the serial port lock is "resource temporarily unavailable". That lock is the same exclusive-open failure Linux calls "busy".
 - The test suite collects on Windows. Serial checks that need a pseudo-terminal are skipped there. TCP and RTU-over-TCP read-only checks still run.
+- A packaged Windows or macOS build checks the latest public GitHub Release when no manifest URL is set. It shows the notes and a download link. It does not install the new build itself.
 
 ## 1.2.0 — 2026-12-05
 
