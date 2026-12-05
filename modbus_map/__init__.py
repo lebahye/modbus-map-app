@@ -1,3 +1,5 @@
 """Modbus MAP: a local, read-only survey tool for building Modbus devices."""
 
-__version__ = "1.0.0"
+from modbus_map.version import __version__
+
+__all__ = ["__version__"]

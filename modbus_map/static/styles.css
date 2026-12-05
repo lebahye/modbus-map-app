@@ -311,6 +311,8 @@ td input[type="number"] { min-width: 4.2rem; }
 .list-btn.active { color: var(--green-deep); }
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .toolbar input[type="search"] { max-width: 280px; }
+#update-banner { margin-bottom: 14px; }
+#update-banner p { margin-top: 6px; white-space: pre-wrap; }
 #toast {
   position: fixed;
   bottom: 18px;

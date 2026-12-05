@@ -119,6 +119,54 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+SCHEMA_VERSION = 2
+
+
+def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _schema_version(conn: sqlite3.Connection) -> int:
+    if "settings" not in {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+        return 0
+    row = conn.execute("SELECT value FROM settings WHERE key = 'schema_version'").fetchone()
+    if row is None:
+        return 0
+    try:
+        return int(row["value"])
+    except (TypeError, ValueError):
+        return 0
+
+
+def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES('schema_version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(version),),
+    )
+
+
+def _migrate_v1_connection_columns(conn: sqlite3.Connection) -> None:
+    have = _column_names(conn, "devices")
+    for name, ddl in (
+        ("framing", "ALTER TABLE devices ADD COLUMN framing TEXT NOT NULL DEFAULT ''"),
+        ("rts_mode", "ALTER TABLE devices ADD COLUMN rts_mode TEXT NOT NULL DEFAULT 'off'"),
+        ("echo_suppress", "ALTER TABLE devices ADD COLUMN echo_suppress INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in have:
+            conn.execute(ddl)
+
+
+def _migrate_v2_scan_index(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scan_hits_device ON scan_hits(device_id)")
+
+
+MIGRATIONS = (
+    (1, _migrate_v1_connection_columns),
+    (2, _migrate_v2_scan_index),
+)
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -130,14 +178,12 @@ class Store:
             conn.commit()
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
-        have = {row["name"] for row in conn.execute("PRAGMA table_info(devices)")}
-        for name, ddl in (
-            ("framing", "ALTER TABLE devices ADD COLUMN framing TEXT NOT NULL DEFAULT ''"),
-            ("rts_mode", "ALTER TABLE devices ADD COLUMN rts_mode TEXT NOT NULL DEFAULT 'off'"),
-            ("echo_suppress", "ALTER TABLE devices ADD COLUMN echo_suppress INTEGER NOT NULL DEFAULT 0"),
-        ):
-            if name not in have:
-                conn.execute(ddl)
+        version = _schema_version(conn)
+        for number, step in MIGRATIONS:
+            if version < number:
+                step(conn)
+                _set_schema_version(conn, number)
+                version = number
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30)

@@ -156,6 +156,41 @@ Supply Airflow,holding,10,float32,ABCD,1,0,CFM,,
 
 `function` accepts `coil`, `discrete`, `input`, `holding`, or `fc01`–`fc04`, plus Modicon `0x` / `1x` / `3x` / `4x`. See `examples/ahu-100.csv` and `examples/io-16.csv`.
 
+## Updating
+
+The version in the sidebar is the version of the code you are running. Notes for each version are in `CHANGELOG.md`.
+
+Surveys, templates, report profiles, settings, and logos are not in the program folder. They are in `%APPDATA%\ModbusMAP` on Windows and `~/Library/Application Support/ModbusMAP` on macOS (on Linux, `$XDG_DATA_HOME/ModbusMAP` or `~/.local/share/ModbusMAP`). The first launch after this change copies an old `data` folder next to the app into that place and leaves the original where it was. Later updates do not copy again if a database is already there.
+
+The app will not update itself during a discovery or a scan. Check for updates only looks. **Update now** is refused until that work finishes.
+
+### Source install (git checkout)
+
+On Windows run `update.bat`. On macOS double-click `update.command`, or run `./update.sh`. The script fast-forwards this folder, reinstalls `requirements.txt`, and starts the app again. If you have local edits in the checkout, commit them or set them aside first; the update only fast-forwards. If the new code does not import, it resets to the commit you had and reinstalls that version's requirements. Your surveys are not in the folder being reset.
+
+The in-app check, for a git checkout, uses `git fetch` on the remote you already cloned. A private Origin or GitHub remote works when your own git login works. No token is built into the app. If the new code does not start, the script restores the previous commit and stops. Open the app again with `start.bat` or `start.command`; the survey folder is untouched.
+
+### Packaged .exe or .app
+
+The packaged build has no git checkout, and this repository is private, so an anonymous request cannot see new releases. The default is to say so, not to guess a download URL. If you publish a small JSON file somewhere the installed app can read, paste that URL under Updates on the overview page. An optional token is stored only in your user data folder and is sent as a bearer token. It is not written into the log and it is not shown back in the page.
+
+The file looks like this:
+
+```json
+{
+  "version": "1.2.0",
+  "notes": "Fixed the register map scroll.",
+  "downloads": {
+    "windows": "https://example.invalid/ModbusMAP-1.2.0.exe",
+    "macos": "https://example.invalid/ModbusMAP-1.2.0.app.zip"
+  }
+}
+```
+
+A packaged app does not replace itself while it is open (Windows locks the exe). It shows the notes and the download link. Quit, replace the build, and open it again. The user data folder is left in place.
+
+The tradeoff: a public manifest URL is easy and needs no login, but anyone who can open the URL can see version numbers and download links. A token keeps the manifest as private as the repo, and each installed computer needs that token once. Shipping a token inside the app would publish it, so that is not the default.
+
 ## Tests
 
 ```bat

@@ -194,6 +194,7 @@ async function render() {
   try {
     await refreshSim();
     if (token !== render.token) return;
+    scheduleUpdateCheck();
     if (name === "overview") await paintOverview();
     else if (name === "discover") await paintDiscover();
     else if (name === "devices") await paintDevices();
@@ -236,7 +237,7 @@ async function paintOverview() {
       <div class="grid two">
         <section class="card">
           <h2>Site</h2>
-          <p class="muted">Printed on the title page. Stored only on this computer.</p>
+          <p class="muted">Printed on the title page. Stored in ${esc(state.settings.data_dir || "your user folder")}, not in the app folder, so an update keeps it.</p>
           <div class="fields" style="margin-top:12px">
             <div class="field wide"><label>Site name</label><input data-bind="settings.site_name" value="${esc(state.settings.site_name)}" placeholder="Harbor Tower" /></div>
             <div class="field wide"><label>Prepared by</label><input data-bind="settings.prepared_by" value="${esc(state.settings.prepared_by)}" placeholder="Facilities engineering" /></div>
@@ -259,6 +260,18 @@ async function paintOverview() {
           </div>
         </section>
       </div>
+      <section class="card">
+        <h2>Updates</h2>
+        <p class="muted">The sidebar shows the running version. Checking only looks. Update now is refused while a discovery or scan is running, and it never replaces the app in the middle of one. A git checkout uses the login already on this computer. A packaged .exe or .app has no checkout; because the repository is private, paste a version-manifest URL if you publish one. The token stays in this user folder and is not shown again.</p>
+        <label class="checkline" style="display:flex;gap:8px;align-items:center;margin:12px 0">
+          <input id="check-on-startup" type="checkbox" ${state.settings.check_updates_on_startup !== false ? "checked" : ""} />
+          Check for updates when the app opens
+        </label>
+        <div class="field wide"><label>Version manifest URL</label><input id="manifest-url" value="${esc(state.settings.update_manifest_url || "")}" placeholder="Leave empty for a git checkout" /></div>
+        <div class="field wide" style="margin-top:8px"><label>Manifest token</label><input id="manifest-token" type="password" autocomplete="off" placeholder="${state.settings.has_update_token ? "Saved. Leave blank to keep it." : "Optional bearer token"}" /></div>
+        ${state.settings.has_update_token ? `<label class="checkline" style="display:flex;gap:8px;align-items:center;margin-top:8px"><input id="clear-token" type="checkbox" /> Remove the saved token</label>` : ""}
+        <div style="margin-top:12px"><button class="btn" data-action="save-update-settings" type="button">Save update settings</button></div>
+      </section>
       <div class="caution">
         <strong>On a live building network, stay slow.</strong>
         Default delay is 100 ms between discovery probes, timeouts are not split into single-address retries, and an unsupported function code is not binary-searched. The UI binds to this PC. Do not publish it on the building LAN.
@@ -832,6 +845,47 @@ function connectionBody() {
   };
 }
 
+function scheduleUpdateCheck() {
+  if (state.updateStarted) {
+    paintUpdateChrome();
+    return;
+  }
+  state.updateStarted = true;
+  api("/api/settings").then((settings) => {
+    const pill = document.getElementById("version-pill");
+    if (pill && !state.update) pill.textContent = "Check for updates";
+    if (settings.check_updates_on_startup === false) return null;
+    return api("/api/updates");
+  }).then((status) => {
+    if (!status) return;
+    state.update = status;
+    paintUpdateChrome();
+  }).catch(() => {});
+}
+
+function paintUpdateChrome() {
+  const pill = document.getElementById("version-pill");
+  if (pill && state.update) pill.textContent = "v" + state.update.current;
+  const banner = document.getElementById("update-banner");
+  if (!banner || !state.update) return;
+  if (!state.update.update_available) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  const downloads = state.update.downloads || {};
+  const link = downloads.windows || downloads.macos || downloads.url || "";
+  banner.hidden = false;
+  banner.innerHTML = `
+    <strong>Version ${esc(state.update.latest)} is available.</strong>
+    <p>${esc(state.update.notes || state.update.message || "")}</p>
+    <div class="row-actions" style="margin-top:8px">
+      <button class="btn primary" type="button" data-action="apply-update" ${state.update.busy ? "disabled" : ""}>Update now</button>
+      ${link ? `<a class="btn" href="${esc(link)}">Download</a>` : ""}
+    </div>
+    ${state.update.busy ? `<p>A scan is running. Update waits until it finishes.</p>` : ""}`;
+}
+
 const actions = {
   async "save-settings"() {
     state.settings = await api("/api/settings", {
@@ -843,6 +897,34 @@ const actions = {
       }),
     });
     toast("Site saved");
+  },
+  async "save-update-settings"() {
+    const body = {
+      check_updates_on_startup: document.getElementById("check-on-startup").checked,
+      update_manifest_url: document.getElementById("manifest-url").value,
+    };
+    const token = document.getElementById("manifest-token").value;
+    if (document.getElementById("clear-token")?.checked) body.update_manifest_token = "";
+    else if (token) body.update_manifest_token = token;
+    state.settings = await api("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    toast("Update settings saved");
+    await render();
+  },
+  async "check-updates"() {
+    state.update = await api("/api/updates");
+    paintUpdateChrome();
+    toast(state.update.message || (state.update.update_available ? "Update available" : "Up to date"));
+  },
+  async "apply-update"() {
+    if (state.update && state.update.busy) {
+      throw new Error("A discovery or scan is still running. Let it finish, or cancel it, before updating.");
+    }
+    const result = await api("/api/updates/apply", { method: "POST" });
+    toast(result.message || "Updating");
   },
   async "sim-start"() { await api("/api/simulator/start", { method: "POST" }); await render(); },
   async "sim-stop"() { await api("/api/simulator/stop", { method: "POST" }); await render(); },

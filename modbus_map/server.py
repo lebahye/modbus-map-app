@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,6 +36,13 @@ from modbus_map.library import parse_template_csv, parse_template_xlsx, template
 from modbus_map.paths import static_dir
 from modbus_map.ports import list_serial_ports
 from modbus_map.timing import BAUD_RATES
+from modbus_map.updates import (
+    app_root,
+    check_for_updates,
+    clear_lock,
+    is_frozen,
+    write_lock,
+)
 from modbus_map.reports import build_csv, build_pdf
 from modbus_map.simulator import Simulator
 from modbus_map.store import Store
@@ -73,8 +85,10 @@ class Jobs:
         job = Job(kind)
         with self._lock:
             self._jobs[job.id] = job
+        self._notify()
 
         def run() -> None:
+            self._notify()
             try:
                 job.result = target(job)
                 job.status = "cancelled" if job.cancel_event.is_set() else "done"
@@ -84,18 +98,35 @@ class Jobs:
                 job.status = "error"
                 job.error = str(exc)
                 job.log(str(exc))
+            finally:
+                self._notify()
 
         threading.Thread(target=run, name=f"modbus-map-{kind}", daemon=True).start()
         return job
+
+    def _notify(self) -> None:
+        listener = getattr(self, "_listener", None)
+        if listener is not None:
+            listener(self.any_running())
 
     def get(self, job_id: str) -> Job | None:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def any_running(self) -> bool:
+        with self._lock:
+            return any(job.status == "running" for job in self._jobs.values())
+
+    def set_listener(self, listener) -> None:
+        self._listener = listener
+
 
 class SettingsIn(BaseModel):
-    site_name: str = ""
-    prepared_by: str = ""
+    site_name: str | None = None
+    prepared_by: str | None = None
+    check_updates_on_startup: bool | None = None
+    update_manifest_url: str | None = None
+    update_manifest_token: str | None = None
 
 
 class DiscoverIn(BaseModel):
@@ -190,11 +221,18 @@ def create_app(
     simulator = Simulator(host=sim_host, port=sim_port)
     jobs = Jobs()
 
+    def _sync_lock(busy: bool | None = None) -> None:
+        write_lock(data_dir, busy=jobs.any_running() if busy is None else busy)
+
+    jobs.set_listener(lambda _busy: _sync_lock())
+    _sync_lock(False)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if start_simulator:
             simulator.start()
         yield
+        clear_lock(data_dir)
         simulator.stop()
 
     app = FastAPI(title="Modbus MAP", version=__version__, lifespan=lifespan)
@@ -202,6 +240,7 @@ def create_app(
     app.state.simulator = simulator
     app.state.jobs = jobs
     app.state.data_dir = data_dir
+    app.state.jobs = jobs
 
     static = static_dir()
     app.mount("/static", StaticFiles(directory=static), name="static")
@@ -221,13 +260,83 @@ def create_app(
             "site_name": current.get("site_name", ""),
             "prepared_by": current.get("prepared_by", ""),
             "has_logo": bool(current.get("logo_path")) and Path(current.get("logo_path", "")).is_file(),
+            "data_dir": str(data_dir),
+            "check_updates_on_startup": current.get("check_updates_on_startup", "1") != "0",
+            "update_manifest_url": current.get("update_manifest_url", ""),
+            "has_update_token": bool(current.get("update_manifest_token", "").strip()),
         }
 
     @app.put("/api/settings")
     def put_settings(body: SettingsIn) -> dict:
-        store.set_setting("site_name", body.site_name.strip())
-        store.set_setting("prepared_by", body.prepared_by.strip())
+        provided = body.model_dump(exclude_unset=True)
+        if "site_name" in provided:
+            store.set_setting("site_name", (body.site_name or "").strip())
+        if "prepared_by" in provided:
+            store.set_setting("prepared_by", (body.prepared_by or "").strip())
+        if "check_updates_on_startup" in provided:
+            store.set_setting("check_updates_on_startup", "1" if body.check_updates_on_startup else "0")
+        if "update_manifest_url" in provided:
+            store.set_setting("update_manifest_url", (body.update_manifest_url or "").strip())
+        if "update_manifest_token" in provided and body.update_manifest_token is not None:
+            store.set_setting("update_manifest_token", body.update_manifest_token.strip())
         return get_settings()
+
+    @app.get("/api/updates")
+    def updates_status() -> dict:
+        current = store.settings()
+        status = check_for_updates(
+            manifest_url=current.get("update_manifest_url", ""),
+            token=current.get("update_manifest_token", ""),
+        )
+        status["busy"] = jobs.any_running()
+        status["data_dir"] = str(data_dir)
+        return status
+
+    @app.post("/api/updates/apply")
+    def updates_apply() -> dict:
+        if jobs.any_running():
+            raise HTTPException(
+                409,
+                "A discovery or scan is still running. Let it finish, or cancel it, before updating.",
+            )
+        current = store.settings()
+        if is_frozen():
+            status = check_for_updates(
+                manifest_url=current.get("update_manifest_url", ""),
+                token=current.get("update_manifest_token", ""),
+            )
+            return {
+                "started": False,
+                "mode": "packaged",
+                "downloads": status.get("downloads") or {},
+                "message": (
+                    "Quit this app and install the new build. "
+                    "Your surveys stay in the user data folder and are not replaced."
+                ),
+            }
+        script = app_root() / ("update.bat" if sys.platform == "win32" else "update.sh")
+        if not script.is_file():
+            raise HTTPException(400, "The update script is not in this folder.")
+        environment = os.environ.copy()
+        environment["MODBUS_MAP_WAIT_PID"] = str(os.getpid())
+        environment["MODBUS_MAP_DATA_DIR"] = str(data_dir)
+        subprocess.Popen(  # noqa: S603 - the script is the one shipped with this checkout
+            [str(script)],
+            cwd=app_root(),
+            env=environment,
+            start_new_session=True,
+        )
+
+        def _stop() -> None:
+            time.sleep(0.6)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        threading.Thread(target=_stop, name="modbus-map-update", daemon=True).start()
+        return {
+            "started": True,
+            "mode": "source",
+            "message": "The app will close, update, and open again. Surveys stay in your user folder.",
+        }
 
     @app.post("/api/logo")
     async def upload_logo(file: UploadFile = File(...)) -> dict:

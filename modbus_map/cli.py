@@ -9,7 +9,7 @@ import webbrowser
 import uvicorn
 
 from modbus_map import __version__
-from modbus_map.paths import default_data_dir
+from modbus_map.paths import prepare_data_dir
 from modbus_map.server import create_app
 
 
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> None:
             "Warning: the UI has no login. Binding to "
             f"{args.host} exposes the survey to anyone who can reach this port."
         )
-    data_dir = default_data_dir() if not args.data_dir else __import__("pathlib").Path(args.data_dir)
+    data_dir = prepare_data_dir(args.data_dir)
     app = create_app(
         data_dir=data_dir,
         sim_port=args.sim_port,
