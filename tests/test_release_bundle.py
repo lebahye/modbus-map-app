@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import stat
 import zipfile
 from pathlib import Path
@@ -62,4 +63,4 @@ def test_zip_keeps_the_exe_the_app_and_install_text(tmp_path):
         assert stat.S_ISLNK(exe_info.external_attr >> 16) is False
         alias = archive.getinfo("ModbusMAP.app/Contents/Resources/alias")
         assert stat.S_ISLNK(alias.external_attr >> 16)
-        assert archive.read("ModbusMAP.app/Contents/Resources/alias") == b"../MacOS/ModbusMAP"
+        assert archive.read("ModbusMAP.app/Contents/Resources/alias") == os.fsencode(os.readlink(link / "alias"))
