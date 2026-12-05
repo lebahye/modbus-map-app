@@ -15,4 +15,4 @@ fi
 # shellcheck disable=SC1091
 . .venv/bin/activate
 python -m pip install -r requirements.txt || exit 1
-exec python run.py
+exec python run.py "$@"

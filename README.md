@@ -162,7 +162,9 @@ Supply Airflow,holding,10,float32,ABCD,1,0,CFM,,
 python -m pytest
 ```
 
-They cover register decoding (including the four 32-bit word orders), scan fallback, template matching, PDF text, and the full discover → scan → match → live read → PDF and CSV path over Modbus TCP, RTU-over-TCP, and (on macOS and Linux) serial RTU and ASCII through a virtual serial pair. Windows CI runs the same suite except the virtual-serial tests, because Windows has no pseudo-terminal. GitHub Actions runs the suite on `windows-latest`, `macos-latest`, and `ubuntu-latest`.
+They cover register decoding (including the four 32-bit word orders), scan fallback, template matching, PDF text, and the full discover → scan → match → live read → PDF and CSV path over Modbus TCP, RTU-over-TCP, and (on macOS and Linux) serial RTU and ASCII through a virtual serial pair. Windows has no pseudo-terminal, so that serial pair is skipped there; every other test still runs.
+
+`.github/workflows/tests.yml` is a GitHub Actions workflow for `ubuntu-latest`, `windows-latest`, and `macos-latest`. It installs from `requirements.txt` in a clean venv, runs the suite, starts the app the way the launchers do (with `--no-browser`), exports a PDF and CSV from the simulator, builds the packaged app, and smoke-tests that binary. **This repository is hosted on Origin, which does not run that file.** Origin's own check list for `main` is empty. Depot CI, the app Origin can attach to run Actions-style workflows, only provides Linux sandboxes. A Windows or macOS run needs either this workflow on GitHub Actions, or `agent worker start` on a Windows PC and a Mac you already have. Physical serial adapters are not part of either.
 
 ## Packaged app
 
