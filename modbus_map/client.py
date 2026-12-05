@@ -15,6 +15,7 @@ from pymodbus.exceptions import ConnectionException, ModbusIOException
 from pymodbus.framer import FramerType
 
 from modbus_map.errors import ReadFailure
+from modbus_map.guard import install_guard
 from modbus_map.timing import rtu_delays
 
 logging.getLogger("pymodbus").setLevel(logging.CRITICAL)
@@ -111,6 +112,9 @@ class ReadOnlyClient:
             raise ValueError(f"Unknown transport: {transport}")
         # A long sweep of missing unit IDs must not make pymodbus drop the socket.
         self._client.set_max_no_responses(10_000)
+        # Every later request, including a write_* call on the wrapped client,
+        # is checked inside pdu_send before a frame is built or transmitted.
+        install_guard(self._client)
 
     def _trace(self, sending: bool, data: bytes) -> bytes:
         if not sending and data:

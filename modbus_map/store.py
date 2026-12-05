@@ -91,6 +91,19 @@ CREATE TABLE IF NOT EXISTS profiles (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS port_memory (
+    serial_port TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    framing TEXT NOT NULL,
+    baud INTEGER NOT NULL,
+    parity TEXT NOT NULL,
+    stopbits REAL NOT NULL,
+    bytesize INTEGER NOT NULL,
+    unit_id INTEGER NOT NULL,
+    rts_mode TEXT NOT NULL,
+    echo_suppress INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS profile_points (
     id INTEGER PRIMARY KEY,
     profile_id INTEGER NOT NULL,
@@ -119,7 +132,7 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _column_names(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -161,9 +174,30 @@ def _migrate_v2_scan_index(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_scan_hits_device ON scan_hits(device_id)")
 
 
+def _migrate_v3_port_memory(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS port_memory (
+            serial_port TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            framing TEXT NOT NULL,
+            baud INTEGER NOT NULL,
+            parity TEXT NOT NULL,
+            stopbits REAL NOT NULL,
+            bytesize INTEGER NOT NULL,
+            unit_id INTEGER NOT NULL,
+            rts_mode TEXT NOT NULL,
+            echo_suppress INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
 MIGRATIONS = (
     (1, _migrate_v1_connection_columns),
     (2, _migrate_v2_scan_index),
+    (3, _migrate_v3_port_memory),
 )
 
 
@@ -219,6 +253,57 @@ class Store:
             )
 
         self._with(op)
+
+    def remember_port(self, serial_port: str, settings: dict) -> None:
+        def op(conn):
+            conn.execute(
+                """
+                INSERT INTO port_memory (
+                    serial_port, kind, framing, baud, parity, stopbits, bytesize,
+                    unit_id, rts_mode, echo_suppress, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(serial_port) DO UPDATE SET
+                    kind = excluded.kind,
+                    framing = excluded.framing,
+                    baud = excluded.baud,
+                    parity = excluded.parity,
+                    stopbits = excluded.stopbits,
+                    bytesize = excluded.bytesize,
+                    unit_id = excluded.unit_id,
+                    rts_mode = excluded.rts_mode,
+                    echo_suppress = excluded.echo_suppress,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    serial_port,
+                    settings["kind"],
+                    settings["framing"],
+                    int(settings["baud"]),
+                    settings["parity"],
+                    float(settings["stopbits"]),
+                    int(settings["bytesize"]),
+                    int(settings["unit_id"]),
+                    settings.get("rts_mode") or "off",
+                    1 if settings.get("echo_suppress") else 0,
+                    now_iso(),
+                ),
+            )
+
+        self._with(op)
+
+    def recall_port(self, serial_port: str) -> dict | None:
+        def op(conn):
+            row = conn.execute(
+                "SELECT * FROM port_memory WHERE serial_port = ?",
+                (serial_port,),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["echo_suppress"] = bool(item["echo_suppress"])
+            return item
+
+        return self._with(op)
 
     def settings(self) -> dict:
         def op(conn):

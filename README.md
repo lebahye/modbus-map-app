@@ -19,7 +19,11 @@ Until a template (or a label you type) is attached, a responding address is just
 
 ## Safety
 
-- **Read only.** The client has no write methods. Function codes 5, 6, 15, 16, 22, and 23 are never sent. The built-in simulator rejects them.
+**The app is read-only.** It cannot write a coil, a register, or a diagnostic setting, and it cannot broadcast.
+
+That is enforced in one place, `modbus_map/guard.py`, not by remembering to leave write buttons out. After the Modbus client is created, its send path is wrapped. Every outgoing request passes through that wrapper before a frame is built and before any byte is written to the socket or the serial port. The allowlist is the reads the survey actually uses: function 01 (coils), 02 (discrete inputs), 03 (holding registers), 04 (input registers), and 43/14 (Read Device Identification). Anything else is logged and raised as an error, and nothing is transmitted. That includes function codes 05, 06, 15, 16, 22, and 23, file writes, and function 08 diagnostics (restart, listen-only, clear counters, and the rest). Unit 0 is the broadcast address and is refused even for a read. There is no button, API route, or template field that asks for a write. Auto-detect and register scans use the same guarded client. A header badge on every page says **Read-only**.
+
+The built-in simulator also rejects write function codes, which is a second check on the demo device, not the one the field path relies on.
 - **Paced.** Every scan and discovery takes a delay between requests (default 100 ms on a real subnet, lower on the simulator). Retries apply to timeouts, not to a successful exception.
 - **Timeouts are not split.** If a block times out, it is retried a few times and then marked as an error. Splitting a timeout into dozens of single-address reads is how a survey tool floods a live controller.
 - **Illegal function is not split.** If the device says the function is unsupported, the rest of that table is skipped.
@@ -36,7 +40,7 @@ Double-click a launcher if you do not want to type the venv commands. It creates
 - Windows: `start.bat`
 - macOS: `start.command` (Finder) or `./start.sh` (Terminal)
 
-The database, uploaded logo, and scans are not in the program folder. Version 1.1.0 stores them in `%APPDATA%\ModbusMAP` on Windows and `~/Library/Application Support/ModbusMAP` on macOS (on Linux, `$XDG_DATA_HOME/ModbusMAP` or `~/.local/share/ModbusMAP`).
+The database, uploaded logo, and scans are not in the program folder. They are stored in `%APPDATA%\ModbusMAP` on Windows and `~/Library/Application Support/ModbusMAP` on macOS (on Linux, `$XDG_DATA_HOME/ModbusMAP` or `~/.local/share/ModbusMAP`).
 
 ```text
 python run.py --no-browser --port 8765 --sim-port 1502
@@ -128,6 +132,18 @@ Three conductors are the usual minimum: the PC's TX to the device's RX, the PC's
 ### USB adapters
 
 Buy for the chipset, not the logo on the housing. FTDI, CH340/CH341, and CP210x are the ones these steps cover. An adapter that does not show a COM port or a `/dev/cu.*` node needs that chipset's driver, then a replug. RS-485 adapters that use RTS as driver enable need the RTS toggle. Adapters that wire TX to RX locally need echo suppression.
+
+## Direct connect
+
+Use **Direct connect** when the laptop is plugged into one device, with no building network in between.
+
+**Serial.** Pick RS-232, RS-485 2-wire, or RS-485 4-wire, then the COM port or `/dev/cu.*` port. The description next to the name is the adapter the operating system reports. A port that appears after you plug the adapter in is marked as just plugged in. **Auto-detect** tries 9600, 19200, 38400, 57600, 115200, 4800, and 2400; the line settings 8N1, 8E1, 8O1, and 8N2; Modbus RTU and then ASCII; and slave IDs 1, 2, and 247 before the rest. It stops at the first valid answer, logs what it is trying, and **Cancel** stops it. It does not send slave ID 0, which is broadcast. The settings that worked are remembered for that port. **Connect with these settings** skips the sweep when you already know the baud and the slave ID.
+
+**Ethernet.** The page reads the wired adapter. A 169.254 address means the computer made up a link-local address because nothing offered DHCP; a device at 192.168.1.1 is on a different subnet until you give the laptop a static address on the device's subnet. The page has the Windows and macOS steps. It does not change the operating system's network settings. When the laptop has a normal address on a /24 (or smaller), **Scan this subnet** probes only that subnet on port 502. **Factory addresses** tries a short list (192.168.1.1, 192.168.0.1, 10.0.0.1, and a few like them) that actually sit on the current subnet. **Connect to this IP** checks the address you type. Each open port is asked as slave 1, then 2, then 247.
+
+A modern Ethernet port does not need a crossover cable. RS-232 needs TX, RX, and ground, and many devices need TX and RX swapped (a null-modem). On a PC DB9, pin 2 is receive, pin 3 is transmit, and pin 5 is ground. RS-485 A/B naming is not consistent; if the baud rate is right and the line is silent, swap the pair. The same notes are on the Direct connect page.
+
+Once the device is in the list, scan it, apply a template, pick points, read them live, and export the PDF or CSV. That path is the same as a device found by a network sweep.
 
 ## What you do with it
 

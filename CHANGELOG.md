@@ -2,6 +2,13 @@
 
 All notable changes to Modbus MAP are listed here. The version in the app is the same number.
 
+## 1.2.0 — 2026-12-05
+
+- Direct connect, for a laptop plugged into one device. Serial auto-detect sweeps common baud rates, 8N1/8E1/8O1/8N2, RTU and ASCII, and slave IDs (1, 2, and 247 first). It stops at the first answer, shows progress, and can be cancelled. The last working settings are remembered per port. Newly plugged ports are highlighted.
+- Ethernet direct connect reads the wired adapter, explains a 169.254 link-local address or a missing address, and shows how to set a static IP on Windows and macOS. It does not change the computer's network settings. It can scan that subnet, try common factory addresses on port 502, or take one IP you type.
+- Wiring notes for RS-232 (TX/RX/GND, null-modem, DB9), RS-485 (A/B naming, termination, bias, 2-wire and 4-wire, shared ground), and Ethernet (a crossover cable is not required).
+- Still read-only. Every outgoing request passes through one allowlist (function codes 01, 02, 03, 04, and 43/14). Writes, function 08, and unit 0 are refused before any byte is sent.
+
 ## 1.1.0 — 2026-12-05
 
 - Surveys, templates, report profiles, settings, and logos now live in a per-user folder (`%APPDATA%\ModbusMAP` on Windows, `~/Library/Application Support/ModbusMAP` on macOS) so an update does not wipe them. An older `data` folder next to the app is copied across on first launch.

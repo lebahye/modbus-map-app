@@ -16,6 +16,24 @@ const state = {
   selectedOnly: false,
   serialPorts: [],
   testResult: null,
+  directForm: {
+    kind: "rs232",
+    serial_port: "",
+    baud: 9600,
+    parity: "N",
+    stopbits: 1,
+    bytesize: 8,
+    framing: "rtu",
+    rts_mode: "off",
+    echo_suppress: false,
+    unit_id: 1,
+    host: "",
+    remembered: "",
+  },
+  seenSerialPorts: null,
+  freshPorts: [],
+  directInfo: null,
+  portWatch: null,
   discoverForm: {
     kind: "tcp",
     framing: "rtu",
@@ -52,6 +70,7 @@ const state = {
 const TITLES = {
   overview: ["Survey", "Modbus MAP"],
   discover: ["Connections", "Find devices"],
+  direct: ["On the device", "Direct connect"],
   devices: ["Survey", "Devices"],
   map: ["Register map", "What responded"],
   templates: ["Library", "Register templates"],
@@ -96,7 +115,7 @@ function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 function route() {
   const raw = (location.hash || "#overview").slice(1);
   const [name, id] = raw.split("/");
-  const known = ["overview", "discover", "devices", "map", "templates", "template", "points", "report"];
+  const known = ["overview", "discover", "direct", "devices", "map", "templates", "template", "points", "report"];
   if (!known.includes(name)) return { name: "overview", id: null };
   return { name, id: id ? Number(id) : null };
 }
@@ -187,6 +206,10 @@ function setHeading(name) {
 }
 
 async function render() {
+  if (state.portWatch) {
+    clearInterval(state.portWatch);
+    state.portWatch = null;
+  }
   const token = ++render.token;
   const { name, id } = route();
   setHeading(name);
@@ -197,6 +220,7 @@ async function render() {
     scheduleUpdateCheck();
     if (name === "overview") await paintOverview();
     else if (name === "discover") await paintDiscover();
+    else if (name === "direct") await paintDirect();
     else if (name === "devices") await paintDevices();
     else if (name === "map") await paintMap(id);
     else if (name === "templates" || name === "template") await paintTemplates(name === "template" ? id : null);
@@ -228,7 +252,7 @@ async function paintOverview() {
         Modbus MAP discovers who is on the wire, reads the identification block when a device has one (function 43/14), and probes which addresses answer. Names, units, and scaling come from a template you import from the vendor manual — or from labels you type and save.
       </div>
       <div class="grid steps">
-        ${step(1, "Discover", "TCP subnet or a serial line. Unit IDs behind a gateway are swept one at a time.", "discover")}
+        ${step(1, "Discover", "A network sweep, or Direct connect for one device on a cable.", "direct")}
         ${step(2, "Scan", "Chunked reads. A rejected block is split. A timeout is not.", "devices")}
         ${step(3, "Label", "Auto-match a template from the device ID, or assign one.", "templates")}
         ${step(4, "Select", "Check the points the report should carry. Read them live.", "points")}
@@ -404,6 +428,165 @@ async function paintDiscover() {
         <pre class="log" id="job-log"></pre>
       </section>
     </div>`;
+}
+
+function directLineCode(form) {
+  const stop = Number(form.stopbits) === 2 ? "2" : "1";
+  return `8${form.parity || "N"}${stop}`;
+}
+
+function lineLabel(form) {
+  const stop = Number(form.stopbits) === 1.5 ? "1.5" : String(Number(form.stopbits) || 1);
+  const frame = form.framing === "ascii" ? "ASCII" : "RTU";
+  return `${form.baud} ${form.bytesize}${form.parity}${stop} ${frame}`;
+}
+
+async function paintDirect() {
+  const token = render.token;
+  let ports = [];
+  try {
+    ports = (await api("/api/serial-ports")).ports || [];
+  } catch {
+    ports = [];
+  }
+  if (!state.directInfo) {
+    try {
+      state.directInfo = await api("/api/direct");
+    } catch (error) {
+      state.directInfo = { headline: error.message, detail: "", wiring: {}, static_ip: { windows: [], macos: [] }, state: "no-interface" };
+    }
+  }
+  if (token !== render.token) return;
+  const names = new Set(ports.map((port) => port.device));
+  const previous = state.seenSerialPorts;
+  state.seenSerialPorts = names;
+  state.freshPorts = previous ? ports.filter((port) => !previous.has(port.device)) : [];
+  state.serialPorts = ports;
+  const form = state.directForm;
+  const info = state.directInfo || {};
+  const serial = form.kind !== "ethernet";
+  const wiringKey = form.kind === "ethernet" ? "ethernet" : form.kind === "rs232" ? "rs232" : "rs485";
+  const wiring = (info.wiring || {})[wiringKey] || { title: "", points: [] };
+  const freshNote = state.freshPorts.length
+    ? `<div class="note"><strong>Just plugged in</strong>${state.freshPorts.map((port) => esc(port.device + (port.description ? " — " + port.description : ""))).join("<br>")}</div>`
+    : "";
+  const portButtons = ports.map((port) => {
+    const fresh = state.freshPorts.some((item) => item.device === port.device);
+    const label = port.description && port.description !== port.device ? `${port.device} — ${port.description}` : port.device;
+    const mark = fresh ? `<span class="badge">just plugged in</span>` : "";
+    return `<button type="button" class="${form.serial_port === port.device ? "active" : ""} ${fresh ? "fresh" : ""}" data-action="pick-port" data-port="${esc(port.device)}">${esc(label)}${mark}</button>`;
+  }).join("");
+  const steps = info.static_ip || { windows: [], macos: [] };
+  const stepList = (items) => `<ol>${(items || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ol>`;
+  document.getElementById("view").innerHTML = `
+    <div class="stack">
+      <section class="card">
+        <h2>One device, one cable</h2>
+        <p class="muted">The laptop is plugged straight into the device. Nothing here writes, and unit 0 (broadcast) is never sent. After it answers, scan, label, and report it the same way as a device found on the network.</p>
+        <div class="kinds" style="margin-top:12px">
+          ${[
+            ["rs232", "RS-232", "Serial, point to point."],
+            ["rs485_2", "RS-485 2-wire", "Half duplex. RTS toggles the driver."],
+            ["rs485_4", "RS-485 4-wire", "Separate transmit and receive pairs."],
+            ["ethernet", "Ethernet", "Straight cable. No switch, no DHCP."],
+          ].map(([id, title, text]) => `
+            <button type="button" class="${form.kind === id ? "active" : ""}" data-action="set-direct-kind" data-kind="${id}">
+              <strong>${title}</strong><span>${text}</span>
+            </button>`).join("")}
+        </div>
+      </section>
+      ${serial ? `
+      <section class="card">
+        <div class="toolbar"><h2 style="margin-right:auto">Serial port</h2>
+          <button class="btn small" type="button" data-action="refresh-ports">Refresh ports</button></div>
+        <p class="muted">Windows shows COMx. macOS: open <span class="mono">/dev/cu.*</span>, not <span class="mono">/dev/tty.*</span>. The description is the adapter the operating system reports.</p>
+        ${freshNote}
+        <div class="port-list kinds">${portButtons || `<p class="muted">No serial port is visible. Plug in the adapter and refresh.</p>`}</div>
+        <div class="field" style="margin-top:12px"><label>Or type a name</label><input data-bind="directForm.serial_port" value="${esc(form.serial_port)}" placeholder="COM3 or /dev/cu.usbserial-1" /></div>
+        ${form.remembered ? `<p class="note">${esc(form.remembered)}</p>` : ""}
+        <div class="fields" style="margin-top:12px">
+          <div class="field"><label>Baud</label>
+            <select data-bind="directForm.baud">${[9600,19200,38400,57600,115200,4800,2400,1200].map((b) => `<option value="${b}" ${Number(form.baud)===b?"selected":""}>${b}</option>`).join("")}</select>
+          </div>
+          <div class="field"><label>Parity / stop</label>
+            <select id="direct-line" data-line>
+              ${["8N1","8E1","8O1","8N2"].map((item) => `<option value="${item}" ${directLineCode(form)===item?"selected":""}>${item}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field"><label>Framing</label>
+            <select data-bind="directForm.framing">
+              <option value="rtu" ${form.framing==="rtu"?"selected":""}>Modbus RTU</option>
+              <option value="ascii" ${form.framing==="ascii"?"selected":""}>Modbus ASCII</option>
+            </select>
+          </div>
+          <div class="field"><label>Slave ID for a manual connect</label><input type="number" data-bind="directForm.unit_id" value="${esc(form.unit_id)}" /></div>
+          <label class="check field wide"><input type="checkbox" data-bind="directForm.echo_suppress" ${form.echo_suppress ? "checked" : ""}/> Suppress local echo</label>
+        </div>
+        <p class="muted">Auto-detect tries 9600, 19200, 38400, 57600, 115200, 4800, then 2400; 8N1, 8E1, 8O1, 8N2; RTU then ASCII; slave 1, 2, and 247 before the rest. It stops at the first answer. You can cancel.</p>
+        <div class="row-actions">
+          <button class="btn primary" type="button" data-action="direct-auto">Auto-detect</button>
+          <button class="btn" type="button" data-action="direct-manual">Connect with these settings</button>
+        </div>
+      </section>` : `
+      <section class="card">
+        <h2>Ethernet, no DHCP</h2>
+        <div class="${info.can_scan_subnet ? "note" : "caution"}">
+          <strong>${esc(info.headline || "")}</strong>
+          ${esc(info.detail || "")}
+        </div>
+        <div class="fields" style="margin-top:12px">
+          <div class="field wide"><label>Device IP</label><input data-bind="directForm.host" value="${esc(form.host)}" placeholder="192.168.1.1" /></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn" type="button" data-action="direct-ethernet" data-mode="subnet" ${info.can_scan_subnet ? "" : "disabled"}>Scan this subnet</button>
+          <button class="btn" type="button" data-action="direct-ethernet" data-mode="factory" ${info.state === "usable" ? "" : "disabled"}>Factory addresses on this subnet</button>
+          <button class="btn primary" type="button" data-action="direct-ethernet" data-mode="host">Connect to this IP</button>
+        </div>
+        <p class="muted">Factory addresses are single hosts such as 192.168.1.1, 192.168.0.1, and 10.0.0.1, on port 502, and only when they are on the laptop's current subnet. The app does not change the computer's IP address.</p>
+        <h3>Set a static IP</h3>
+        <div class="grid two">
+          <div><strong>Windows</strong>${stepList(steps.windows)}</div>
+          <div><strong>macOS</strong>${stepList(steps.macos)}</div>
+        </div>
+        <button class="btn small" type="button" data-action="refresh-direct">Refresh link status</button>
+      </section>`}
+      <section class="card">
+        <h2>Wiring</h2>
+        <details class="wiring" open>
+          <summary>${esc(wiring.title || "Cable")}</summary>
+          <ul>${(wiring.points || []).map((point) => `<li>${esc(point)}</li>`).join("")}</ul>
+        </details>
+      </section>
+      <section class="card">
+        <div class="toolbar"><h2 style="margin-right:auto">Activity</h2><span id="job-status"></span>
+          <button class="btn small" type="button" data-action="cancel-job">Cancel</button></div>
+        <pre class="log" id="job-log"></pre>
+      </section>
+    </div>`;
+  if (state.portWatch) clearInterval(state.portWatch);
+  state.portWatch = setInterval(() => { watchPorts(); }, 2000);
+}
+
+async function watchPorts() {
+  if (route().name !== "direct" || state.directForm.kind === "ethernet") return;
+  let ports = [];
+  try {
+    ports = (await api("/api/serial-ports")).ports || [];
+  } catch {
+    return;
+  }
+  const previous = state.seenSerialPorts || new Set();
+  const names = ports.map((port) => port.device);
+  const changed = names.length !== previous.size || names.some((name) => !previous.has(name));
+  if (!changed) return;
+  await paintDirect();
+}
+
+function applyDirectLine(value) {
+  const match = String(value || "8N1").match(/^8([NEO])([12])$/);
+  state.directForm.bytesize = 8;
+  state.directForm.parity = match ? match[1] : "N";
+  state.directForm.stopbits = match && match[2] === "2" ? 2 : 1;
 }
 
 async function paintDevices() {
@@ -948,6 +1131,66 @@ const actions = {
     go("discover");
     await actions["discover-go"]();
   },
+  async "set-direct-kind"(button) {
+    state.directForm.kind = button.dataset.kind;
+    if (button.dataset.kind === "rs485_2") state.directForm.rts_mode = "toggle";
+    if (button.dataset.kind === "rs232" || button.dataset.kind === "rs485_4") state.directForm.rts_mode = "off";
+    await paintDirect();
+  },
+  async "refresh-ports"() { await paintDirect(); },
+  async "refresh-direct"() {
+    state.directInfo = null;
+    await paintDirect();
+  },
+  async "pick-port"(button) {
+    state.directForm.serial_port = button.dataset.port;
+    const memory = await api("/api/direct/serial-memory?port=" + encodeURIComponent(button.dataset.port));
+    const saved = memory.remembered;
+    if (saved) {
+      state.directForm.baud = saved.baud;
+      state.directForm.parity = saved.parity;
+      state.directForm.stopbits = saved.stopbits;
+      state.directForm.bytesize = saved.bytesize;
+      state.directForm.framing = saved.framing || "rtu";
+      state.directForm.unit_id = saved.unit_id;
+      state.directForm.rts_mode = saved.rts_mode;
+      state.directForm.echo_suppress = !!saved.echo_suppress;
+      if (saved.kind) state.directForm.kind = saved.kind;
+      state.directForm.remembered = `Last time ${saved.serial_port} answered at ${saved.baud} ${saved.bytesize}${saved.parity}${Number(saved.stopbits) === 2 ? 2 : 1} ${saved.framing === "ascii" ? "ASCII" : "RTU"}, slave ${saved.unit_id}.`;
+    } else {
+      state.directForm.remembered = "";
+    }
+    await paintDirect();
+  },
+  async "direct-auto"() {
+    await runDirectSerial("auto");
+  },
+  async "direct-manual"() {
+    applyDirectLine(document.getElementById("direct-line")?.value);
+    await runDirectSerial("manual");
+  },
+  async "direct-ethernet"(button) {
+    const mode = button.dataset.mode || "host";
+    const job = await api("/api/direct/ethernet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode,
+        host: state.directForm.host,
+        port: 502,
+        timeout: 0.4,
+        connect_timeout: 0.3,
+        delay_ms: 40,
+      }),
+    });
+    state.job = job;
+    paintJob();
+    const finished = await watchJob(job.id);
+    if (finished.status === "error") throw new Error(finished.error || "Direct connect failed");
+    toast(finished.result?.count ? `Found ${finished.result.count}` : "No device answered");
+    if (finished.result?.count) go("devices");
+    else await paintDirect();
+  },
   "set-kind"(button) {
     const kind = button.dataset.kind;
     state.discoverForm.kind = kind;
@@ -1233,7 +1476,37 @@ document.body.addEventListener("click", async (event) => {
   }
 });
 
+async function runDirectSerial(mode) {
+  const form = state.directForm;
+  const job = await api("/api/direct/serial", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      kind: form.kind,
+      serial_port: form.serial_port,
+      mode,
+      baud: Number(form.baud),
+      parity: form.parity,
+      stopbits: Number(form.stopbits),
+      bytesize: Number(form.bytesize),
+      framing: form.framing,
+      rts_mode: form.rts_mode,
+      echo_suppress: !!form.echo_suppress,
+      unit_id: Number(form.unit_id) || 1,
+      timeout: 0.2,
+      delay_ms: 40,
+    }),
+  });
+  state.job = job;
+  paintJob();
+  const finished = await watchJob(job.id);
+  if (finished.status === "error") throw new Error(finished.error || "Direct connect failed");
+  toast(finished.result?.count ? "Device saved. Scan and report it from the device list." : "No answer");
+  if (finished.result?.count) go("devices");
+}
+
 document.body.addEventListener("change", (event) => {
+  if (event.target.id === "direct-line") applyDirectLine(event.target.value);
   const bound = event.target.closest("[data-bind]");
   if (bound) {
     const [group, key] = bound.dataset.bind.split(".");

@@ -20,6 +20,13 @@ from pydantic import BaseModel, Field
 
 from modbus_map import __version__
 from modbus_map.diagnose import probe_connection
+from modbus_map.direct import (
+    SearchStopped,
+    autodetect_serial,
+    direct_hosts_for,
+    ethernet_status,
+    scan_direct_hosts,
+)
 from modbus_map.engine import (
     DEFAULT_RANGES,
     all_points,
@@ -127,6 +134,31 @@ class SettingsIn(BaseModel):
     check_updates_on_startup: bool | None = None
     update_manifest_url: str | None = None
     update_manifest_token: str | None = None
+
+
+class DirectSerialIn(BaseModel):
+    kind: str = "rs232"
+    serial_port: str
+    mode: str = "auto"
+    baud: int = 9600
+    parity: str = "N"
+    stopbits: float = 1
+    bytesize: int = 8
+    framing: str = "rtu"
+    rts_mode: str = ""
+    echo_suppress: bool = False
+    unit_id: int = Field(default=1, ge=1, le=247)
+    timeout: float = Field(default=0.2, ge=0.05, le=2)
+    delay_ms: int = Field(default=40, ge=0, le=500)
+
+
+class DirectEthernetIn(BaseModel):
+    mode: str = "host"
+    host: str = ""
+    port: int = Field(default=502, ge=1, le=65535)
+    timeout: float = Field(default=0.4, ge=0.05, le=3)
+    connect_timeout: float = Field(default=0.3, ge=0.05, le=2)
+    delay_ms: int = Field(default=40, ge=0, le=500)
 
 
 class DiscoverIn(BaseModel):
@@ -383,6 +415,95 @@ def create_app(
     @app.get("/api/serial-ports")
     def serial_ports() -> dict:
         return {"ports": list_serial_ports()}
+
+    @app.get("/api/direct")
+    def direct_status() -> dict:
+        return ethernet_status()
+
+    @app.get("/api/direct/serial-memory")
+    def direct_serial_memory(port: str) -> dict:
+        remembered = store.recall_port(port)
+        return {"port": port, "remembered": remembered}
+
+    @app.post("/api/direct/serial")
+    def direct_serial(body: DirectSerialIn) -> dict:
+        if body.kind not in ("rs232", "rs485_2", "rs485_4"):
+            raise HTTPException(400, "Direct serial is RS-232, RS-485 2-wire, or RS-485 4-wire")
+        if not body.serial_port.strip():
+            raise HTTPException(400, "Choose a serial port")
+        if body.framing not in ("rtu", "ascii"):
+            raise HTTPException(400, "Framing is RTU or ASCII")
+        if body.mode not in ("auto", "manual"):
+            raise HTTPException(400, "Mode is auto or manual")
+
+        def target(job: Job) -> dict:
+            try:
+                if body.mode == "auto":
+                    found = autodetect_serial(
+                        serial_port=body.serial_port.strip(),
+                        kind=body.kind,
+                        timeout=body.timeout,
+                        delay=body.delay_ms / 1000.0,
+                        rts_mode=body.rts_mode or None,
+                        echo_suppress=body.echo_suppress,
+                        on_log=job.log,
+                        cancel=job.cancel_event.is_set,
+                    )
+                    devices = [] if found is None else [found]
+                else:
+                    from modbus_map.discover import discover_serial
+
+                    devices = discover_serial(
+                        kind=body.kind,
+                        framing=body.framing,
+                        serial_port=body.serial_port.strip(),
+                        baud=body.baud,
+                        parity=body.parity,
+                        stopbits=body.stopbits,
+                        bytesize=body.bytesize,
+                        rts_mode=body.rts_mode or ("toggle" if body.kind == "rs485_2" else "off"),
+                        echo_suppress=body.echo_suppress,
+                        unit_start=body.unit_id,
+                        unit_end=body.unit_id,
+                        timeout=body.timeout,
+                        retries=0,
+                        delay=body.delay_ms / 1000.0,
+                        stop_after_timeouts=0,
+                        on_log=job.log,
+                        cancel=job.cancel_event.is_set,
+                    )
+            except SearchStopped as exc:
+                raise RuntimeError(str(exc)) from exc
+            ids = [store.upsert_device(device) for device in devices]
+            for device in devices:
+                _remember_port(store, device)
+            job.log(f"Saved {len(ids)} device{'s' if len(ids) != 1 else ''}")
+            return {"device_ids": ids, "count": len(ids)}
+
+        return jobs.start("direct-serial", target).to_dict()
+
+    @app.post("/api/direct/ethernet")
+    def direct_ethernet(body: DirectEthernetIn) -> dict:
+        try:
+            hosts = direct_hosts_for(body.mode, host=body.host)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        def target(job: Job) -> dict:
+            found = scan_direct_hosts(
+                hosts,
+                port=body.port,
+                timeout=body.timeout,
+                connect_timeout=body.connect_timeout,
+                delay=body.delay_ms / 1000.0,
+                on_log=job.log,
+                cancel=job.cancel_event.is_set,
+            )
+            ids = [store.upsert_device(device) for device in found]
+            job.log(f"Saved {len(ids)} device{'s' if len(ids) != 1 else ''}")
+            return {"device_ids": ids, "count": len(ids)}
+
+        return jobs.start("direct-ethernet", target).to_dict()
 
     @app.post("/api/connections/test")
     def connection_test(body: DiscoverIn) -> dict:
@@ -780,6 +901,25 @@ def _validate_discover(body: DiscoverIn, single_host: bool = False) -> None:
     if body.rts_mode not in {"off", "toggle"}:
         raise HTTPException(400, "RTS mode must be off or toggle")
     _ = single_host
+
+
+def _remember_port(store: Store, device) -> None:
+    if not getattr(device, "serial_port", ""):
+        return
+    store.remember_port(
+        device.serial_port,
+        {
+            "kind": device.transport,
+            "framing": device.framing or "rtu",
+            "baud": device.baud,
+            "parity": device.parity,
+            "stopbits": device.stopbits,
+            "bytesize": device.bytesize,
+            "unit_id": device.unit_id,
+            "rts_mode": device.rts_mode,
+            "echo_suppress": device.echo_suppress,
+        },
+    )
 
 
 def _public_device(device: dict) -> dict:

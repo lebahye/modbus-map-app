@@ -16,6 +16,7 @@
       <nav class="nav" aria-label="Sections">
         <button type="button" data-nav="overview">Overview</button>
         <button type="button" data-nav="discover">Discover</button>
+        <button type="button" data-nav="direct">Direct connect</button>
         <button type="button" data-nav="devices">Devices</button>
         <button type="button" data-nav="map">Register map</button>
         <button type="button" data-nav="templates">Templates</button>
@@ -23,7 +24,7 @@
         <button type="button" data-nav="report">Report</button>
       </nav>
       <div class="side-note">
-        <strong>Read only</strong>
+        <strong>Read-only</strong>
         <p>Write function codes are not sent. Scans wait between requests.</p>
       </div>
       <button type="button" class="sim-pill" id="sim-pill" data-action="toggle-sim">Simulator</button>
@@ -35,7 +36,10 @@
           <p class="eyebrow" id="eyebrow"></p>
           <h1 id="title"></h1>
         </div>
-        <div class="top-actions" id="top-actions"></div>
+        <div class="top-cluster">
+          <span class="readonly-badge">Read-only</span>
+          <div class="top-actions" id="top-actions"></div>
+        </div>
       </header>
       <div id="update-banner" class="caution" hidden></div>
       <div id="view"></div>

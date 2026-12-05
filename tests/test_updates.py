@@ -117,7 +117,7 @@ def test_git_update_is_reported_and_rolls_back(tmp_path):
     root = tmp_path / "checkout"
     root.mkdir()
     (root / ".git").mkdir()
-    state = {"head": "aaa111", "version": '__version__ = "1.2.0"\n'}
+    state = {"head": "aaa111", "version": '__version__ = "1.3.0"\n'}
     calls = []
 
     def run_git(args):
@@ -129,7 +129,7 @@ def test_git_update_is_reported_and_rolls_back(tmp_path):
         if args[0] == "show" and str(args[1]).endswith("version.py"):
             return state["version"]
         if args[0] == "show" and "CHANGELOG" in str(args[1]):
-            return "## 1.2.0\n- The map remembers units\n\n## 1.1.0\n- Old\n"
+            return "## 1.3.0\n- The map remembers units\n\n## 1.2.0\n- Old\n"
         if args[0] == "pull":
             state["head"] = "bbb222"
             return ""
@@ -140,7 +140,7 @@ def test_git_update_is_reported_and_rolls_back(tmp_path):
 
     found = check_for_updates(root=root, run_git=run_git)
     assert found["update_available"] is True
-    assert found["latest"] == "1.2.0"
+    assert found["latest"] == "1.3.0"
     assert "remembers" in found["notes"]
     assert "Old" not in found["notes"]
 
