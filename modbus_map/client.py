@@ -6,7 +6,6 @@ are never built. The simulator also rejects them, and the tests check both.
 
 from __future__ import annotations
 
-import errno
 import logging
 import time
 from typing import Any
@@ -303,43 +302,61 @@ def _preflight_serial(client: ReadOnlyClient) -> None:
     probe.close()
 
 
-def _errno_of(exc: BaseException | None) -> int | None:
-    seen: set[int] = set()
+def _error_codes(exc: BaseException | None) -> tuple[int | None, int | None]:
+    """Return (winerror, errno), including a chained cause that still has them."""
+    winerror = None
+    errno_no = None
     current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        number = getattr(current, "errno", None)
-        if isinstance(number, int):
-            return number
+    for _ in range(4):
+        if current is None:
+            break
+        if winerror is None:
+            value = getattr(current, "winerror", None)
+            if isinstance(value, int):
+                winerror = value
+        if errno_no is None:
+            value = getattr(current, "errno", None)
+            if not isinstance(value, int):
+                args = getattr(current, "args", ())
+                value = args[0] if args and isinstance(args[0], int) else None
+            if isinstance(value, int):
+                errno_no = value
         current = current.__cause__
-    return None
+    return winerror, errno_no
+
+
+def _port_is_locked(exc: Exception) -> bool:
+    """True when the open failed because another holder already has the port.
+
+    pyserial takes the lock with flock(LOCK_EX | LOCK_NB). The failure is
+    EAGAIN, which is 11 on Linux and 35 on macOS, and the macOS text is
+    "Resource temporarily unavailable" rather than "busy". Hard-coding 11
+    therefore reports a locked macOS pseudo-terminal as a generic connect error.
+    """
+    import errno
+
+    text = str(exc) or ""
+    lowered = text.lower()
+    winerror, errno_no = _error_codes(exc)
+    if winerror in (32, 33):  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+        return True
+    if errno_no in (errno.EBUSY, errno.EAGAIN, errno.EWOULDBLOCK):
+        return True
+    if any(phrase in lowered for phrase in ("busy", "in use", "being used")):
+        return True
+    # Wrapper dropped the numeric errno and kept pyserial's flock message.
+    if ("exclusively lock" in lowered or "exclusive lock" in lowered) and (
+        "unavailable" in lowered or "would block" in lowered or "busy" in lowered
+    ):
+        return True
+    return False
 
 
 def _serial_failure(exc: Exception) -> ReadFailure:
     text = str(exc) or exc.__class__.__name__
     lowered = text.lower()
-    winerror = getattr(exc, "winerror", None)
-    errno_no = _errno_of(exc)
-    # Linux flock(LOCK_NB) returns EAGAIN (11). macOS returns EAGAIN too, but
-    # that number is 35, and pyserial reports it as "Could not exclusively lock"
-    # / "Resource temporarily unavailable". Both mean another program holds the port.
-    if winerror in (32, 33) or errno_no in (
-        errno.EBUSY,
-        errno.EAGAIN,
-        errno.EWOULDBLOCK,
-        16,
-        11,
-    ) or any(
-        phrase in lowered
-        for phrase in (
-            "busy",
-            "in use",
-            "being used",
-            "resource busy",
-            "exclusively lock",
-            "resource temporarily unavailable",
-        )
-    ):
+    winerror, errno_no = _error_codes(exc)
+    if _port_is_locked(exc):
         return ReadFailure(
             "busy",
             "That serial port is already open in another program. Close the other tool and try again.",

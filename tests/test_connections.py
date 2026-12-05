@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from modbus_map.client import ReadOnlyClient, _arm_rtu_timing, _serial_failure
+from modbus_map.client import ReadOnlyClient, _arm_rtu_timing
 from modbus_map.diagnose import probe_connection
 from modbus_map.discover import discover_rtu_tcp, discover_serial, discover_tcp
 from modbus_map.engine import auto_match_device, device_map, read_profile, scan_device
@@ -22,24 +22,6 @@ from modbus_map.server import create_app
 from modbus_map.simulator import Simulator
 from modbus_map.store import Store
 from modbus_map.timing import rtu_delays
-
-
-def test_macos_exclusive_lock_is_a_busy_port():
-    """pyserial's non-blocking flock fails with EAGAIN.
-
-    On macOS that errno is 35 and the text is "Could not exclusively lock"
-    plus "Resource temporarily unavailable", not the Linux EBUSY/EAGAIN 11
-    pair. It is still another program holding the port.
-    """
-    from serial import SerialException
-
-    mac = SerialException(
-        35,
-        "Could not exclusively lock port /dev/ttys000: [Errno 35] Resource temporarily unavailable",
-    )
-    failure = _serial_failure(mac)
-    assert failure.kind == "busy"
-    assert "already open" in failure.message
 
 
 def test_rtu_gaps_follow_the_serial_line_spec():
@@ -107,6 +89,103 @@ def test_missing_port_is_explained():
     assert "does not exist" in result["message"].lower() or "cannot" in result["message"].lower() or "denied" in result["message"].lower()
 
 
+def _open_raises(monkeypatch, exc: BaseException):
+    import serial
+
+    def fail(*_args, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(serial, "Serial", fail)
+
+
+def test_macos_exclusive_lock_is_port_busy(monkeypatch):
+    """macOS flock(LOCK_NB) is EAGAIN 35 and the text never says "busy".
+
+    Linux uses EAGAIN 11 for the same lock, which the old check happened to
+    list. 35 must still be reported as a held port when this runs on Linux,
+    where 35 is a different errno.
+    """
+    import serial
+
+    _open_raises(
+        monkeypatch,
+        serial.SerialException(
+            35,
+            "Could not exclusively lock port /dev/ttys005: [Errno 35] Resource temporarily unavailable",
+        ),
+    )
+    result = probe_connection(
+        {"transport": "rs232", "serial_port": "/dev/ttys005", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert result["title"] == "Port is busy", result
+    assert result["ok"] is False and result["link"] == "down"
+    assert "another program" in result["message"].lower()
+
+
+def test_platform_eagain_on_open_is_port_busy(monkeypatch):
+    """The numeric code is the platform's EAGAIN: 11 on Linux, 35 on macOS."""
+    import errno
+    import serial
+
+    _open_raises(monkeypatch, serial.SerialException(errno.EAGAIN, "open failed"))
+    result = probe_connection(
+        {"transport": "rs232", "serial_port": "/dev/ttys005", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert result["title"] == "Port is busy", result
+
+
+def test_lock_message_without_errno_is_port_busy(monkeypatch):
+    _open_raises(
+        monkeypatch,
+        Exception(
+            "[Errno 35] Could not exclusively lock port /dev/ttys005: "
+            "[Errno 35] Resource temporarily unavailable"
+        ),
+    )
+    result = probe_connection(
+        {"transport": "rs232", "serial_port": "/dev/ttys005", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert result["title"] == "Port is busy", result
+
+
+def test_dead_pty_is_not_reported_as_busy(monkeypatch):
+    """ENXIO is a missing device, not a lock held by another program."""
+    import serial
+
+    _open_raises(
+        monkeypatch,
+        serial.SerialException(6, "Could not configure port: [Errno 6] Device not configured"),
+    )
+    result = probe_connection(
+        {"transport": "rs232", "serial_port": "/dev/ttys005", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert result["title"] == "Could not connect", result
+    assert "device not configured" in result["message"].lower()
+
+
+def test_windows_sharing_violation_is_port_busy(monkeypatch):
+    """pyserial on Windows stringifies WinError, and the OSError itself carries winerror."""
+    import serial
+
+    share = OSError("sharing violation")
+    share.winerror = 32
+    _open_raises(monkeypatch, share)
+    numeric = probe_connection(
+        {"transport": "rs232", "serial_port": "COM3", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert numeric["title"] == "Port is busy", numeric
+
+    wrapped = serial.SerialException(
+        "could not open port 'COM3': OSError(22, 'The process cannot access the file "
+        "because it is being used by another process.', None, 32)"
+    )
+    _open_raises(monkeypatch, wrapped)
+    textual = probe_connection(
+        {"transport": "rs232", "serial_port": "COM3", "baud": 9600, "test_unit": 1, "timeout": 0.2}
+    )
+    assert textual["title"] == "Port is busy", textual
+
+
 def test_modbus_tcp_still_reaches_the_simulator():
     simulator = Simulator(port=0)
     simulator.start()
@@ -154,9 +233,11 @@ def test_rtu_over_tcp_full_survey(tmp_path):
         link.stop()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pseudo-terminal for a virtual serial pair")
 def test_serial_rtu_and_ascii_full_survey(tmp_path):
-    import pty
+    pty = pytest.importorskip(
+        "pty",
+        reason="POSIX pseudo-terminal required. Windows has no virtual COM pair the simulator can serve.",
+    )
 
     master, slave = pty.openpty()
     try:
@@ -177,6 +258,8 @@ def test_serial_rtu_and_ascii_full_survey(tmp_path):
             finally:
                 held.close()
             assert busy["title"] == "Port is busy", busy
+            assert busy["ok"] is False and busy["link"] == "down"
+            assert "another program" in busy["message"].lower()
         finally:
             link.stop()
     finally:

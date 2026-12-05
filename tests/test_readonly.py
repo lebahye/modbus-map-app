@@ -216,3 +216,23 @@ def test_package_does_not_call_pymodbus_write_methods():
             if called in names:
                 offenders.append(f"{path.name}:{node.lineno} {called}")
     assert offenders == []
+
+
+def test_suite_does_not_import_pty_at_module_level():
+    """Importing a test module on Windows must not pull in termios.
+
+    `import pty` loads tty, which loads termios. That is a collection error
+    (pytest exit 2), so the TCP read-only tests in this file would never run.
+    """
+    root = Path(__file__).resolve().parent
+    banned = {"pty", "tty", "termios"}
+    for path in sorted(root.glob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in tree.body:
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name.split(".")[0] for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module.split(".")[0]]
+            found = banned.intersection(names)
+            assert not found, f"{path.name} imports {sorted(found)} at module level"

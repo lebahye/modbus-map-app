@@ -2,6 +2,11 @@
 
 All notable changes to Modbus MAP are listed here. The version in the app is the same number.
 
+## 1.2.1 — 2026-12-05
+
+- Test connection reports "Port is busy" when macOS says the serial port lock is "resource temporarily unavailable". That lock is the same exclusive-open failure Linux calls "busy".
+- The test suite collects on Windows. Serial checks that need a pseudo-terminal are skipped there. TCP and RTU-over-TCP read-only checks still run.
+
 ## 1.2.0 — 2026-12-05
 
 - Direct connect, for a laptop plugged into one device. Serial auto-detect sweeps common baud rates, 8N1/8E1/8O1/8N2, RTU and ASCII, and slave IDs (1, 2, and 247 first). It stops at the first answer, shows progress, and can be cancelled. The last working settings are remembered per port. Newly plugged ports are highlighted.
