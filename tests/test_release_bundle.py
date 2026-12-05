@@ -45,7 +45,7 @@ def test_zip_keeps_the_exe_the_app_and_install_text(tmp_path):
     link = stage / "ModbusMAP.app" / "Contents" / "Resources"
     link.mkdir()
     (link / "alias").symlink_to(Path("../MacOS/ModbusMAP"))
-    (stage / "INSTALL.txt").write_text("More info\n", encoding="utf-8")
+    (stage / "INSTALL.txt").write_text("More info\n", encoding="utf-8", newline="\n")
     (stage / "ModbusMAP.exe").write_bytes(b"MZ")
     destination = tmp_path / "out.zip"
     bundle.zip_tree(stage, destination)

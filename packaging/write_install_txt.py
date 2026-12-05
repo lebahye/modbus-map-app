@@ -66,7 +66,7 @@ def main() -> None:
     args = parser.parse_args()
     path = Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(install_text(platform=args.platform, arch=args.arch), encoding="utf-8")
+    path.write_text(install_text(platform=args.platform, arch=args.arch), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
