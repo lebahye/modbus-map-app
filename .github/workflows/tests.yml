@@ -31,7 +31,8 @@ jobs:
 
       - name: Full test suite
         shell: bash
-        run: "$PY" -m pytest
+        run: |
+          "$PY" -m pytest
 
       - name: Start via launcher flags and exercise the UI
         shell: bash
