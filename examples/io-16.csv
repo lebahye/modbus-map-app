@@ -1,0 +1,16 @@
+# name: Roof IO-16
+# vendor: Field Devices
+# product_code: IO-16
+# model: IO-16
+# revision: 1.0
+name,function,address,data_type,word_order,scale,offset,units,bit,description
+Pump Run,coil,0,bool,ABCD,1,0,,,Lead pump command
+Pump 2 Run,coil,1,bool,ABCD,1,0,,,Lag pump command
+Exhaust Fan,coil,2,bool,ABCD,1,0,,,
+Spare Output,coil,3,bool,ABCD,1,0,,,
+Light Contactor,coil,10,bool,ABCD,1,0,,,Mechanical room lights
+Horn,coil,11,bool,ABCD,1,0,,,
+Pump Status,discrete,0,bool,ABCD,1,0,,,
+Pump 2 Status,discrete,1,bool,ABCD,1,0,,,
+Exhaust Status,discrete,2,bool,ABCD,1,0,,,
+High Level Alarm,discrete,5,bool,ABCD,1,0,,,1 = alarm

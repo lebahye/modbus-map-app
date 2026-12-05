@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Modbus MAP</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="side">
+      <div class="brand">
+        <div class="brand-mark">Modbus <em>MAP</em></div>
+        <div class="brand-sub">Site register survey</div>
+      </div>
+      <nav class="nav" aria-label="Sections">
+        <button type="button" data-nav="overview">Overview</button>
+        <button type="button" data-nav="discover">Discover</button>
+        <button type="button" data-nav="devices">Devices</button>
+        <button type="button" data-nav="map">Register map</button>
+        <button type="button" data-nav="templates">Templates</button>
+        <button type="button" data-nav="points">Points</button>
+        <button type="button" data-nav="report">Report</button>
+      </nav>
+      <div class="side-note">
+        <strong>Read only</strong>
+        <p>Write function codes are not sent. Scans wait between requests.</p>
+      </div>
+      <button type="button" class="sim-pill" id="sim-pill" data-action="toggle-sim">Simulator</button>
+    </aside>
+    <main class="main">
+      <header class="top">
+        <div>
+          <p class="eyebrow" id="eyebrow"></p>
+          <h1 id="title"></h1>
+        </div>
+        <div class="top-actions" id="top-actions"></div>
+      </header>
+      <div id="view"></div>
+    </main>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

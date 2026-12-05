@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modbus-map"
+version = "1.0.0"
+description = "Local Modbus discovery, register-map survey, and PDF point reports for building systems."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pymodbus==3.16.3",
+    "pyserial==3.5",
+    "fastapi==0.165.2",
+    "python-multipart==0.0.20",
+    "uvicorn==0.55.0",
+    "reportlab==5.1.3",
+    "openpyxl==3.1.5",
+    "pypdf==7.2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "httpx==0.29.0"]
+
+[project.scripts]
+modbus-map = "modbus_map.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["modbus_map*"]
+
+[tool.setuptools.package-data]
+modbus_map = ["static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,38 @@
+# name: AHU-100 Air Handler
+# vendor: Northline Controls
+# product_code: AHU-100
+# model: AHU-100
+# revision: 2.4.1
+name,function,address,data_type,word_order,scale,offset,units,bit,description
+Supply Air Temp,holding,0,int16,ABCD,0.1,0.0,°F,,Discharge air temperature
+Return Air Temp,holding,1,int16,ABCD,0.1,0.0,°F,,
+Discharge Air Setpoint,holding,2,int16,ABCD,0.1,0.0,°F,,
+Cooling Valve,holding,3,uint16,ABCD,0.1,0.0,%,,
+Heating Valve,holding,4,uint16,ABCD,0.1,0.0,%,,
+Supply Fan Speed,holding,5,uint16,ABCD,1.0,0.0,%,,
+Fan Command,holding,6,bit,ABCD,1.0,0.0,,0,1 = fan commanded on
+Occupied,holding,6,bit,ABCD,1.0,0.0,,1,
+Cooling Mode,holding,6,bit,ABCD,1.0,0.0,,2,
+Heating Mode,holding,6,bit,ABCD,1.0,0.0,,3,
+Freezestat,holding,6,bit,ABCD,1.0,0.0,,4,1 = freezestat tripped
+Smoke Alarm,holding,6,bit,ABCD,1.0,0.0,,5,
+Occupancy Mode,holding,7,uint16,ABCD,1.0,0.0,,,"0 unoccupied, 1 occupied"
+Minimum OA Damper,holding,8,uint16,ABCD,1.0,0.0,%,,
+Economizer Output,holding,9,uint16,ABCD,1.0,0.0,%,,
+Supply Airflow,holding,10,float32,ABCD,1.0,0.0,CFM,,
+Duct Static Pressure,holding,12,float32,ABCD,1.0,0.0,inWC,,
+CO2 Setpoint,holding,14,uint16,ABCD,1.0,0.0,ppm,,
+Outside Air Temp,input,0,int16,ABCD,0.1,0.0,°F,,
+Mixed Air Temp,input,1,int16,ABCD,0.1,0.0,°F,,
+Filter Differential,input,2,uint16,ABCD,0.01,0.0,inWC,,
+Fan Current,input,3,uint16,ABCD,0.1,0.0,A,,
+Return CO2,input,4,uint16,ABCD,1.0,0.0,ppm,,
+Supply Fan Enable,coil,0,bool,ABCD,1.0,0.0,,,
+Economizer Enable,coil,1,bool,ABCD,1.0,0.0,,,
+Heating Enable,coil,2,bool,ABCD,1.0,0.0,,,
+Cooling Enable,coil,3,bool,ABCD,1.0,0.0,,,
+Fan Proven,discrete,0,bool,ABCD,1.0,0.0,,,
+Freezestat Trip,discrete,1,bool,ABCD,1.0,0.0,,,
+Smoke Detector,discrete,2,bool,ABCD,1.0,0.0,,,
+Filter Dirty,discrete,3,bool,ABCD,1.0,0.0,,,
+High Static Cutout,discrete,4,bool,ABCD,1.0,0.0,,,
