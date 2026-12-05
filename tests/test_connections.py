@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
-from modbus_map.client import ReadOnlyClient, _arm_rtu_timing
+from modbus_map.client import ReadOnlyClient, _arm_rtu_timing, _serial_failure
 from modbus_map.diagnose import probe_connection
 from modbus_map.discover import discover_rtu_tcp, discover_serial, discover_tcp
 from modbus_map.engine import auto_match_device, device_map, read_profile, scan_device
@@ -22,6 +22,24 @@ from modbus_map.server import create_app
 from modbus_map.simulator import Simulator
 from modbus_map.store import Store
 from modbus_map.timing import rtu_delays
+
+
+def test_macos_exclusive_lock_is_a_busy_port():
+    """pyserial's non-blocking flock fails with EAGAIN.
+
+    On macOS that errno is 35 and the text is "Could not exclusively lock"
+    plus "Resource temporarily unavailable", not the Linux EBUSY/EAGAIN 11
+    pair. It is still another program holding the port.
+    """
+    from serial import SerialException
+
+    mac = SerialException(
+        35,
+        "Could not exclusively lock port /dev/ttys000: [Errno 35] Resource temporarily unavailable",
+    )
+    failure = _serial_failure(mac)
+    assert failure.kind == "busy"
+    assert "already open" in failure.message
 
 
 def test_rtu_gaps_follow_the_serial_line_spec():
@@ -158,7 +176,7 @@ def test_serial_rtu_and_ascii_full_survey(tmp_path):
                 )
             finally:
                 held.close()
-            assert busy["title"] == "Port is busy"
+            assert busy["title"] == "Port is busy", busy
         finally:
             link.stop()
     finally:
