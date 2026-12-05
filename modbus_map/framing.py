@@ -5,6 +5,8 @@ The byte order matches pymodbus, which is what the read-only client speaks.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from pymodbus.framer.ascii import FramerAscii
 from pymodbus.framer.rtu import FramerRTU
 
@@ -24,28 +26,39 @@ def rtu_ok(frame: bytes) -> bool:
 
 
 def rtu_request_length(buffer: bytes) -> int | None:
-    """How many bytes a request starting at buffer[0] needs, once that is knowable."""
+    """Byte length of a read request: FC 1, 2, 3, 4, or 43.
+
+    Write requests are not sized here. The simulator owns those lengths so it
+    can refuse the frame. Returns None for any other function code.
+    """
     if len(buffer) < 2:
         return None
     function = buffer[1]
-    if function in (1, 2, 3, 4, 5, 6):
+    if function in (1, 2, 3, 4):
         return 8
     if function == 0x2B:
         return 7
-    if function in (15, 16):
-        if len(buffer) < 7:
-            return None
-        return 9 + buffer[6]
     return None
 
 
-def pop_rtu(buffer: bytes) -> tuple[bytes | None, bytes]:
-    """Pull one RTU request off the front of a byte stream."""
+def pop_rtu(
+    buffer: bytes,
+    length_of: Callable[[bytes], int | None] | None = None,
+) -> tuple[bytes | None, bytes]:
+    """Pull one RTU request off the front of a byte stream.
+
+    `length_of` returns the full frame length, 0 when the function is known
+    but the byte count is not in the buffer yet, or None when the function is
+    not accepted (the first byte is then discarded).
+    """
     if len(buffer) < 4:
         return None, buffer
-    length = rtu_request_length(buffer)
-    if length is None:
-        return None, buffer[1:]
+    measure = length_of or rtu_request_length
+    length = measure(buffer)
+    if not length:
+        if length is None:
+            return None, buffer[1:]
+        return None, buffer
     if len(buffer) < length:
         return None, buffer
     frame = buffer[:length]

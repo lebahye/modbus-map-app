@@ -1,0 +1,72 @@
+# GitHub-hosted runners. ubuntu-latest, windows-latest, and macos-latest are
+# real GitHub machines. The smoke step talks only to the built-in simulator
+# on 127.0.0.1. It does not scan a building network.
+
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Clean venv and install from requirements.txt
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install -r requirements.txt
+          echo "PY=$PY" >> "$GITHUB_ENV"
+
+      - name: Full test suite
+        shell: bash
+        run: "$PY" -m pytest
+
+      - name: Smoke start against the localhost simulator
+        shell: bash
+        run: |
+          set -uo pipefail
+          "$PY" run.py --no-browser --port 8765 --data-dir "${RUNNER_TEMP}/modbus-map-data" > server.log 2>&1 &
+          echo $! > server.pid
+          cleanup() {
+            pid="$(cat server.pid)"
+            kill "$pid" >/dev/null 2>&1 || true
+            if command -v taskkill >/dev/null 2>&1; then
+              taskkill //F //PID "$pid" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+          status=0
+          "$PY" scripts/ci_smoke.py --base http://127.0.0.1:8765 --out ci-artifacts || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "----- server.log -----"
+            cat server.log || true
+          fi
+          exit "$status"
+
+      - name: Upload smoke log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.os }}
+          if-no-files-found: warn
+          path: |
+            server.log
+            ci-artifacts/**

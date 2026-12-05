@@ -211,7 +211,8 @@ def _title_page(styles, site_name, prepared_by, title, notes, points, groups, lo
     story.append(Spacer(1, 8))
     story.append(
         Paragraph(
-            "This survey is read-only. Modbus MAP does not send write function codes. "
+            "This survey is read-only. Modbus MAP sends only function codes 1, 2, 3, 4, "
+            "and 43/14. It does not send write function codes. "
             "Requests were paced so the scan would not flood live equipment.",
             styles["body"],
         )

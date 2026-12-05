@@ -12,8 +12,24 @@ import select
 import socket
 import threading
 
-from modbus_map.framing import ascii_frame, pop_ascii, pop_rtu, rtu_frame, split_ascii, split_rtu
-from modbus_map.simulator import Simulator
+from modbus_map.framing import (
+    ascii_frame,
+    pop_ascii,
+    pop_rtu,
+    rtu_frame,
+    rtu_request_length,
+    split_ascii,
+    split_rtu,
+)
+from modbus_map.simulator import Simulator, refused_rtu_frame_length
+
+
+def _incoming_rtu_length(buffer: bytes) -> int | None:
+    """Read-request length, or the length of a request the simulator will refuse."""
+    read_length = rtu_request_length(buffer)
+    if read_length is not None:
+        return read_length
+    return refused_rtu_frame_length(buffer)
 
 
 class LinkSimulator:
@@ -128,7 +144,7 @@ class LinkSimulator:
     def _drain(self, buffer: bytes, send) -> bytes:
         while True:
             if self.framing == "rtu":
-                frame, buffer = pop_rtu(buffer)
+                frame, buffer = pop_rtu(buffer, _incoming_rtu_length)
                 if frame is None:
                     return buffer
                 unit, pdu = split_rtu(frame)

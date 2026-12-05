@@ -1,7 +1,9 @@
 """Read-only Modbus client.
 
-This module intentionally has no write methods. Function codes 5, 6, 15, and 16
-are never built. The simulator also rejects them, and the tests check both.
+The only Modbus requests this module can send are function codes 1, 2, 3, 4,
+and 43/14 (Read Device Identification). Write coils, write registers, mask
+write, read/write multiple, and file records are not built. The transport
+wrapper refuses any other pymodbus call before a byte is sent.
 """
 
 from __future__ import annotations
@@ -30,6 +32,40 @@ _IDENTITY_OBJECTS = {
 }
 
 _GATEWAY_CODES = {0x0A, 0x0B}
+
+# Attributes the pymodbus client is allowed to expose to the rest of this app.
+# Anything else — including every write helper — raises before it can be called.
+FORWARDED_CLIENT_ATTRS = frozenset(
+    {
+        "connect",
+        "close",
+        "set_max_no_responses",
+        "socket",
+        "read_coils",
+        "read_discrete_inputs",
+        "read_holding_registers",
+        "read_input_registers",
+        "read_device_information",
+    }
+)
+
+
+class _ReadOnlyTransport:
+    """Forwards connection and read calls. Every other attribute is refused."""
+
+    def __init__(self, raw: Any) -> None:
+        object.__setattr__(self, "_raw", raw)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name not in FORWARDED_CLIENT_ATTRS:
+            raise ReadFailure(
+                "protocol",
+                "Modbus MAP is read-only and will not call " + name,
+            )
+        raw = object.__getattribute__(self, "_raw")
+        return getattr(raw, name)
 
 
 SERIAL_TRANSPORTS = {"rtu", "rs232", "rs485_2", "rs485_4"}
@@ -109,6 +145,7 @@ class ReadOnlyClient:
             )
         else:
             raise ValueError(f"Unknown transport: {transport}")
+        self._client = _ReadOnlyTransport(self._client)
         # A long sweep of missing unit IDs must not make pymodbus drop the socket.
         self._client.set_max_no_responses(10_000)
 

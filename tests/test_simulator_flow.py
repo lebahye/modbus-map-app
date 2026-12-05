@@ -13,8 +13,10 @@ from modbus_map.engine import (
     read_profile,
     scan_device,
 )
+from modbus_map.framing import rtu_frame, rtu_ok
+from modbus_map.linksim import LinkSimulator
 from modbus_map.reports import build_csv, build_pdf
-from modbus_map.simulator import Simulator
+from modbus_map.simulator import REFUSED_FUNCTIONS, Simulator
 from modbus_map.store import Store
 
 
@@ -26,12 +28,40 @@ def test_simulator_rejects_writes_and_keeps_the_value():
     simulator = Simulator(port=0)
     simulator.start()
     try:
-        _reject_write(simulator.port, unit_id=1)
-        assert simulator.writes_rejected == 1
+        for function in sorted(REFUSED_FUNCTIONS):
+            _reject_function(simulator.port, unit_id=1, function=function)
+        assert simulator.writes_rejected == len(REFUSED_FUNCTIONS)
         with ReadOnlyClient(transport="tcp", host="127.0.0.1", port=simulator.port, timeout=1) as client:
             assert client.read("coil", 1, 0, 1) == [1]
     finally:
         simulator.stop()
+
+
+def test_link_simulator_rejects_an_rtu_write():
+    link = LinkSimulator(medium="tcp", framing="rtu", port=0)
+    link.start()
+    try:
+        frame = rtu_frame(1, struct.pack(">BHH", 6, 0, 1))
+        sock = socket.create_connection(("127.0.0.1", link.port), timeout=2)
+        try:
+            sock.sendall(frame)
+            sock.settimeout(2)
+            response = b""
+            while len(response) < 5:
+                chunk = sock.recv(64)
+                if not chunk:
+                    break
+                response += chunk
+        finally:
+            sock.close()
+        assert response[1] == 0x86
+        assert response[2] == 1
+        assert rtu_ok(response)
+        assert link.simulator.writes_rejected == 1
+        with ReadOnlyClient(transport="rtu_tcp", host="127.0.0.1", port=link.port, timeout=1) as client:
+            assert client.read("coil", 1, 0, 1) == [1]
+    finally:
+        link.stop()
 
 
 def test_discover_scan_template_read_and_pdf(tmp_path):
@@ -134,16 +164,18 @@ def test_discover_scan_template_read_and_pdf(tmp_path):
         simulator.stop()
 
 
-def _reject_write(port: int, unit_id: int) -> None:
-    pdu = struct.pack(">BHH", 5, 0, 0xFF00)
-    frame = struct.pack(">HHHB", 1, 0, len(pdu) + 1, unit_id) + pdu
+def _reject_function(port: int, unit_id: int, function: int) -> None:
+    # A one-byte PDU is enough: the simulator refuses the function code
+    # before it looks at a payload, so nothing in the image can change.
+    pdu = bytes((function,))
+    frame = struct.pack(">HHHB", function, 0, len(pdu) + 1, unit_id) + pdu
     sock = socket.create_connection(("127.0.0.1", port), timeout=2)
     try:
         sock.sendall(frame)
         response = _recv_frame(sock)
     finally:
         sock.close()
-    assert response[7] == 0x85
+    assert response[7] == (function | 0x80) & 0xFF
     assert response[8] == 1
 
 

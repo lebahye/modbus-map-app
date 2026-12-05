@@ -1,8 +1,10 @@
 """A small Modbus TCP gateway with a few building-systems devices.
 
 Values move a little with time so a live read is obviously live. Nothing in
-here accepts a write: function codes 5, 6, 15, 16, 22, and 23 return illegal
-function, and the register image is unchanged.
+here accepts a write. Function codes 5, 6, 15, 16, 20, 21, 22, and 23 return
+illegal function, and the register image is unchanged. Those codes are named
+only in this module, so the simulator can refuse a frame a test client sends.
+The survey client never sends them.
 """
 
 from __future__ import annotations
@@ -16,7 +18,42 @@ from dataclasses import dataclass, field
 
 from modbus_map.decode import encode_f32, encode_u32
 
-WRITE_FUNCTIONS = {5, 6, 15, 16, 22, 23}
+# Writes, mask write, read/write multiple, and file records. All refused.
+REFUSED_FUNCTIONS = {5, 6, 15, 16, 20, 21, 22, 23}
+_MAX_RTU_FRAME = 256
+
+
+def refused_rtu_frame_length(buffer: bytes) -> int | None:
+    """How many bytes a refused RTU request needs, or 0 if the count byte is still missing.
+
+    Returns None for function codes this helper does not refuse. Read lengths
+    stay in the framer. The survey client does not build these frames; the
+    link simulator uses the length only to answer illegal function.
+    """
+    if len(buffer) < 2:
+        return None
+    function = buffer[1]
+    if function in (5, 6):
+        return 8
+    if function == 22:
+        return 10
+    if function in (15, 16):
+        if len(buffer) < 7:
+            return 0
+        length = 9 + buffer[6]
+    elif function == 23:
+        if len(buffer) < 11:
+            return 0
+        length = 13 + buffer[10]
+    elif function in (20, 21):
+        if len(buffer) < 3:
+            return 0
+        length = 5 + buffer[2]
+    else:
+        return None
+    if length > _MAX_RTU_FRAME:
+        return None
+    return length
 
 
 def _wave(t: float, period: float, center: float, amplitude: float) -> float:
@@ -500,7 +537,7 @@ class Simulator:
         if not pdu:
             return _exception(0, 3)
         function = pdu[0]
-        if function in WRITE_FUNCTIONS:
+        if function in REFUSED_FUNCTIONS:
             self.writes_rejected += 1
             return _exception(function, 1)
         device = self._by_id.get(unit_id)
