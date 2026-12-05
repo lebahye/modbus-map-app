@@ -36,7 +36,7 @@ Double-click a launcher if you do not want to type the venv commands. It creates
 - Windows: `start.bat`
 - macOS: `start.command` (Finder) or `./start.sh` (Terminal)
 
-The database, uploaded logo, and scans go in a `data` folder next to the directory you launched from. A packaged app keeps `data` next to the executable.
+The database, uploaded logo, and scans are not in the program folder. Version 1.1.0 stores them in `%APPDATA%\ModbusMAP` on Windows and `~/Library/Application Support/ModbusMAP` on macOS (on Linux, `$XDG_DATA_HOME/ModbusMAP` or `~/.local/share/ModbusMAP`).
 
 ```text
 python run.py --no-browser --port 8765 --sim-port 1502
