@@ -3,10 +3,9 @@
 Source installs use the git remote the user already cloned. That works for a
 private Origin or GitHub repo because git already has their credentials.
 
-Packaged .exe/.app builds have no git checkout. They look at a version
-manifest URL stored in the user's settings (optional token). The default is
-empty: a private repo cannot be checked anonymously, and the app will not
-ship a token.
+Packaged .exe/.app builds have no git checkout. With no manifest URL they
+read the latest public GitHub Release. A manifest URL in settings still wins,
+and an optional token is sent only to that URL. The app does not ship a token.
 """
 
 from __future__ import annotations
@@ -20,6 +19,9 @@ import urllib.request
 from pathlib import Path
 
 from modbus_map.version import __version__, is_newer
+
+GITHUB_REPO = "lebahye/modbus-map-app"
+GITHUB_RELEASES_LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 class UpdateBusy(RuntimeError):
     """A discovery or scan is still running."""
@@ -122,6 +124,7 @@ def check_for_updates(
     root: Path | None = None,
     run_git=None,
     fetch_manifest=None,
+    fetch_release=None,
 ) -> dict:
     """Look for a newer version. Never downloads or installs."""
     current = __version__
@@ -131,19 +134,7 @@ def check_for_updates(
     if is_source_checkout(root):
         return _from_git(current, root, run_git)
     if is_frozen():
-        return {
-            "current": current,
-            "latest": current,
-            "update_available": False,
-            "mode": "packaged",
-            "notes": "",
-            "downloads": {},
-            "message": (
-                "This is a packaged build and no version manifest is set. "
-                "The git repository is private, so the app cannot see new releases on its own. "
-                "Add a manifest URL in Overview if you publish one, or install the new build by hand."
-            ),
-        }
+        return _from_github(current, fetch_release or _fetch)
     return {
         "current": current,
         "latest": current,
@@ -209,6 +200,57 @@ def _from_git(current: str, root: Path, run_git) -> dict:
         }
     latest = _version_in(remote_text) or current
     return _result(current, latest, "source", changelog_notes(changelog, latest), {}, "")
+
+
+def _version_from_tag(tag: str) -> str:
+    text = str(tag or "").strip()
+    if text[:1] in ("v", "V"):
+        text = text[1:]
+    return text
+
+
+def _downloads_from_assets(assets: object) -> dict:
+    downloads: dict[str, str] = {}
+    if not isinstance(assets, list):
+        return downloads
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "").lower()
+        url = str(asset.get("browser_download_url") or "")
+        if not url:
+            continue
+        if "windows" in name or name.endswith(".exe"):
+            downloads["windows"] = url
+        elif "macos" in name or "darwin" in name or name.endswith(".app.zip"):
+            downloads["macos"] = url
+    if sys.platform == "win32" and downloads.get("windows"):
+        downloads["for_this_computer"] = downloads["windows"]
+    elif sys.platform == "darwin" and downloads.get("macos"):
+        downloads["for_this_computer"] = downloads["macos"]
+    return downloads
+
+
+def _from_github(current: str, fetch) -> dict:
+    """Latest public GitHub Release. The tag is the version (v1.2.1 or 1.2.1)."""
+    try:
+        payload = json.loads(fetch(GITHUB_RELEASES_LATEST, ""))
+    except Exception as exc:
+        return {
+            "current": current,
+            "latest": current,
+            "update_available": False,
+            "mode": "github",
+            "notes": "",
+            "downloads": {},
+            "message": f"Could not read the GitHub release. Your surveys were not changed. {exc}",
+        }
+    if not isinstance(payload, dict):
+        payload = {}
+    latest = _version_from_tag(str(payload.get("tag_name") or "")) or current
+    notes = str(payload.get("body") or "")
+    downloads = _downloads_from_assets(payload.get("assets"))
+    return _result(current, latest, "github", notes, downloads, "")
 
 
 def _from_manifest(current: str, url: str, token: str, fetch_manifest) -> dict:

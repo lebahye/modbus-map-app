@@ -188,7 +188,9 @@ The in-app check, for a git checkout, uses `git fetch` on the remote you already
 
 ### Packaged .exe or .app
 
-The packaged build has no git checkout, and this repository is private, so an anonymous request cannot see new releases. The default is to say so, not to guess a download URL. If you publish a small JSON file somewhere the installed app can read, paste that URL under Updates on the overview page. An optional token is stored only in your user data folder and is sent as a bearer token. It is not written into the log and it is not shown back in the page.
+A packaged build has no git checkout. With no manifest URL it reads the latest public GitHub Release for this repository (`lebahye/modbus-map-app`) and compares that tag with the running version. No GitHub account is required. The app shows the release notes and a download link for the computer it is running on. It does not replace itself: quit, unzip the new build, and open it. Surveys stay in the user folder.
+
+A version-manifest URL under Updates still overrides that check. An optional token is stored only in your user data folder and is sent as a bearer token to that URL. It is not written into the log and it is not shown back in the page.
 
 The file looks like this:
 
@@ -215,7 +217,7 @@ python -m pytest
 
 They cover register decoding (including the four 32-bit word orders), scan fallback, template matching, PDF text, and the full discover → scan → match → live read → PDF and CSV path over Modbus TCP, RTU-over-TCP, and (on macOS and Linux) serial RTU and ASCII through a virtual serial pair. Windows has no pseudo-terminal, so that serial pair is skipped there; every other test still runs.
 
-`.github/workflows/tests.yml` is a GitHub Actions workflow for `ubuntu-latest`, `windows-latest`, and `macos-latest`. It installs from `requirements.txt` in a clean venv, runs the suite, starts the app the way the launchers do (with `--no-browser`), exports a PDF and CSV from the simulator, builds the packaged app, and smoke-tests that binary. **This repository is hosted on Origin, which does not run that file.** Origin's own check list for `main` is empty. Depot CI, the app Origin can attach to run Actions-style workflows, only provides Linux sandboxes. A Windows or macOS run needs either this workflow on GitHub Actions, or `agent worker start` on a Windows PC and a Mac you already have. Physical serial adapters are not part of either.
+`.github/workflows/tests.yml` is a GitHub Actions workflow for `ubuntu-latest`, `windows-latest`, and `macos-latest`. It installs from `requirements.txt` in a clean venv, runs the suite, starts the app the way the launchers do (with `--no-browser`), exports a PDF and CSV from the simulator, builds the packaged app, and smoke-tests that binary. Pushing a tag named `v*` (for example `v1.2.1`) runs `.github/workflows/release.yml`, which builds those same packages on Windows and macOS, zips each with `INSTALL.txt`, and attaches them to a GitHub Release. The macOS zip is built on `macos-latest` and is named with that runner's CPU. It is not a universal binary. Physical serial adapters are not part of either workflow.
 
 ## Packaged app
 
@@ -231,8 +233,8 @@ pyinstaller packaging\ModbusMAP.spec
 pyinstaller packaging/ModbusMAP.spec
 ```
 
-- **On Windows** the spec writes a one-file console program, `dist\ModbusMAP.exe`. The console stays so a missing COM port is visible. The browser still opens. `data` is created beside the exe.
-- **On macOS** the spec writes `dist/ModbusMAP.app`. Run it from Finder or with `open dist/ModbusMAP.app`. The first launch may need a right-click → Open because the app is not notarized. `data` is created beside the `.app`.
+- **On Windows** the spec writes a one-file console program, `dist\ModbusMAP.exe`. The console stays so a missing COM port is visible. The browser still opens. Surveys are stored in `%APPDATA%\ModbusMAP`, not beside the exe.
+- **On macOS** the spec writes `dist/ModbusMAP.app`. Run it from Finder or with `open dist/ModbusMAP.app`. The first launch may need a right-click → Open because the app is not notarized. Surveys are stored in `~/Library/Application Support/ModbusMAP`.
 
 The spec collects the `pymodbus` submodules and the UI files. If a frozen build reports a missing module, add it to `hiddenimports` in `packaging/ModbusMAP.spec`.
 

@@ -168,6 +168,62 @@ def test_git_update_is_reported_and_rolls_back(tmp_path):
     assert ["reset", "--hard", "aaa111"] in calls
 
 
+def test_packaged_build_reads_the_public_github_release(monkeypatch):
+    from modbus_map.updates import GITHUB_RELEASES_LATEST
+    from modbus_map.version import __version__
+
+    monkeypatch.setattr("modbus_map.updates.is_frozen", lambda: True)
+    monkeypatch.setattr("modbus_map.updates.is_source_checkout", lambda *_args, **_kwargs: False)
+    seen = {}
+
+    def fetch(url, token):
+        seen["url"] = url
+        seen["token"] = token
+        return json.dumps(
+            {
+                "tag_name": "v9.0.0",
+                "body": "- Packaged notes",
+                "assets": [
+                    {
+                        "name": "ModbusMAP-9.0.0-windows.zip",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-9.0.0-windows.zip",
+                    },
+                    {
+                        "name": "ModbusMAP-9.0.0-macos-arm64.zip",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-9.0.0-macos-arm64.zip",
+                    },
+                ],
+            }
+        )
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    found = check_for_updates(fetch_release=fetch)
+    assert seen["url"] == GITHUB_RELEASES_LATEST
+    assert seen["token"] == ""
+    assert found["mode"] == "github"
+    assert found["latest"] == "9.0.0"
+    assert found["update_available"] is True
+    assert "Packaged notes" in found["notes"]
+    assert found["downloads"]["windows"].endswith("windows.zip")
+    assert found["downloads"]["macos"].endswith("macos-arm64.zip")
+    assert found["downloads"]["for_this_computer"] == found["downloads"]["macos"]
+
+    def current_release(url, token):
+        return json.dumps({"tag_name": "v" + __version__, "body": "", "assets": []})
+
+    same = check_for_updates(fetch_release=current_release)
+    assert same["update_available"] is False
+    assert same["latest"] == __version__
+
+    def missing(_url, _token):
+        raise UpdateFailed("The manifest URL returned 404.")
+
+    failed = check_for_updates(fetch_release=missing)
+    assert failed["update_available"] is False
+    assert failed["mode"] == "github"
+    assert "surveys" in failed["message"].lower()
+
+
 def test_manifest_check_uses_the_token_and_does_not_install(monkeypatch):
     seen = {}
 

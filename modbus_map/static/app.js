@@ -286,12 +286,12 @@ async function paintOverview() {
       </div>
       <section class="card">
         <h2>Updates</h2>
-        <p class="muted">The sidebar shows the running version. Checking only looks. Update now is refused while a discovery or scan is running, and it never replaces the app in the middle of one. A git checkout uses the login already on this computer. A packaged .exe or .app has no checkout; because the repository is private, paste a version-manifest URL if you publish one. The token stays in this user folder and is not shown again.</p>
+        <p class="muted">The sidebar shows the running version. Checking only looks. Update now is refused while a discovery or scan is running, and it never replaces the app in the middle of one. A git checkout uses the login already on this computer. A packaged .exe or .app checks the latest public GitHub Release and shows a download link. It does not replace itself. A version-manifest URL, if you set one, is used instead. A token for that URL stays in this user folder and is not shown again.</p>
         <label class="checkline" style="display:flex;gap:8px;align-items:center;margin:12px 0">
           <input id="check-on-startup" type="checkbox" ${state.settings.check_updates_on_startup !== false ? "checked" : ""} />
           Check for updates when the app opens
         </label>
-        <div class="field wide"><label>Version manifest URL</label><input id="manifest-url" value="${esc(state.settings.update_manifest_url || "")}" placeholder="Leave empty for a git checkout" /></div>
+        <div class="field wide"><label>Version manifest URL</label><input id="manifest-url" value="${esc(state.settings.update_manifest_url || "")}" placeholder="Leave empty to use GitHub Releases" /></div>
         <div class="field wide" style="margin-top:8px"><label>Manifest token</label><input id="manifest-token" type="password" autocomplete="off" placeholder="${state.settings.has_update_token ? "Saved. Leave blank to keep it." : "Optional bearer token"}" /></div>
         ${state.settings.has_update_token ? `<label class="checkline" style="display:flex;gap:8px;align-items:center;margin-top:8px"><input id="clear-token" type="checkbox" /> Remove the saved token</label>` : ""}
         <div style="margin-top:12px"><button class="btn" data-action="save-update-settings" type="button">Save update settings</button></div>
@@ -1057,7 +1057,7 @@ function paintUpdateChrome() {
     return;
   }
   const downloads = state.update.downloads || {};
-  const link = downloads.windows || downloads.macos || downloads.url || "";
+  const link = downloads.for_this_computer || downloads.windows || downloads.macos || downloads.url || "";
   banner.hidden = false;
   banner.innerHTML = `
     <strong>Version ${esc(state.update.latest)} is available.</strong>

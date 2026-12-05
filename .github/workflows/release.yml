@@ -1,0 +1,146 @@
+# Build the unsigned Windows exe and macOS app when a version tag is pushed.
+# PyInstaller cannot cross-compile, so each zip is built on that operating system.
+# macos-latest is Apple Silicon; the zip name includes the CPU from uname -m.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install -r requirements.txt
+          "$PY" -m pip install pyinstaller
+          echo "PY=$PY" >> "$GITHUB_ENV"
+
+      - name: Tag matches the app version
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          GOT="$("$PY" -c 'from modbus_map.version import __version__; print(__version__)')"
+          echo "tag=$TAG app=$GOT"
+          test "$GOT" = "$TAG"
+
+      - name: Build packaged app
+        shell: bash
+        run: |
+          "$PY" -m PyInstaller --noconfirm packaging/ModbusMAP.spec
+
+      - name: Smoke-test the packaged binary
+        shell: bash
+        run: |
+          if [ -f dist/ModbusMAP.exe ]; then BIN=dist/ModbusMAP.exe
+          elif [ -x dist/ModbusMAP.app/Contents/MacOS/ModbusMAP ]; then BIN=dist/ModbusMAP.app/Contents/MacOS/ModbusMAP
+          else BIN=dist/ModbusMAP
+          fi
+          "$BIN" --no-browser --no-simulator --port 8767 --data-dir "${RUNNER_TEMP}/frozen-data" > frozen.log 2>&1 &
+          echo $! > frozen.pid
+          ok=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if curl -sf http://127.0.0.1:8767/api/health; then ok=1; break; fi
+            sleep 0.5
+          done
+          kill "$(cat frozen.pid)" || true
+          echo
+          test "$ok" = 1
+
+      - name: Zip the app and INSTALL.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          ARCH="$(uname -m)"
+          STAGE="${RUNNER_TEMP}/modbus-release"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          "$PY" packaging/write_install_txt.py --platform "${{ matrix.platform }}" --arch "$ARCH" --out "$STAGE/INSTALL.txt"
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            cp dist/ModbusMAP.exe "$STAGE/ModbusMAP.exe"
+            NAME="ModbusMAP-${VER}-windows.zip"
+          else
+            cp -R dist/ModbusMAP.app "$STAGE/ModbusMAP.app"
+            NAME="ModbusMAP-${VER}-macos-${ARCH}.zip"
+          fi
+          mkdir -p release-out
+          "$PY" packaging/zip_release.py "$STAGE" "release-out/${NAME}"
+          echo "$ARCH" > "release-out/${{ matrix.platform }}-arch.txt"
+          test -s "release-out/${NAME}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-out/**
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-zips
+
+      - name: Publish the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME#v}"
+          python3 - << PY
+          from pathlib import Path
+          from modbus_map.updates import changelog_notes
+          notes = changelog_notes(Path("CHANGELOG.md").read_text(encoding="utf-8"), "${VER}")
+          found = list(Path("release-zips").rglob("macos-arch.txt"))
+          cpu = found[0].read_text(encoding="utf-8").strip() if found else "see the zip name"
+          extra = (
+              "\n\n"
+              "Downloads\n"
+              f"- Windows: ModbusMAP-${VER}-windows.zip is a one-file ModbusMAP.exe for 64-bit Windows.\n"
+              f"- macOS: ModbusMAP-${VER}-macos-{cpu}.zip is ModbusMAP.app for {cpu}. "
+              "GitHub's macos-latest runner builds this. It is not a universal binary.\n"
+              "Each zip includes INSTALL.txt. The builds are unsigned.\n"
+          )
+          Path("release-notes.md").write_text((notes or f"Modbus MAP ${VER}") + extra, encoding="utf-8")
+          PY
+          mapfile -t zips < <(find release-zips -type f -name '*.zip' | sort)
+          printf 'zip: %s\n' "${zips[@]}"
+          test "${#zips[@]}" -ge 2
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${zips[@]}" --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Modbus MAP ${VER}" \
+              --notes-file release-notes.md \
+              "${zips[@]}"
+          fi
