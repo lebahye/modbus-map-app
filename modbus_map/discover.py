@@ -26,6 +26,9 @@ class DiscoveredDevice:
     stopbits: int
     bytesize: int
     unit_id: int
+    framing: str = ""
+    rts_mode: str = "off"
+    echo_suppress: bool = False
     vendor: str = ""
     product_code: str = ""
     revision: str = ""
@@ -109,7 +112,7 @@ def discover_tcp(
             continue
         log(f"{host}:{port} open — sweeping unit IDs {units[0]}–{units[-1]}")
         try:
-            with ReadOnlyClient(transport="tcp", host=host, port=port, timeout=timeout) as client:
+            with ReadOnlyClient(transport="tcp", host=host, port=port, timeout=timeout, framing="socket") as client:
                 found.extend(
                     _sweep(
                         client,
@@ -122,6 +125,7 @@ def discover_tcp(
                         parity="N",
                         stopbits=1,
                         bytesize=8,
+                        framing="socket",
                         retries=retries,
                         delay=delay,
                         stop_after_timeouts=stop_after_timeouts,
@@ -132,6 +136,121 @@ def discover_tcp(
         except ReadFailure as exc:
             log(f"{host}:{port} connection failed: {exc.message}")
     return found
+
+
+def discover_rtu_tcp(
+    *,
+    hosts: str,
+    port: int = 4001,
+    unit_start: int = 1,
+    unit_end: int = 32,
+    timeout: float = 0.8,
+    connect_timeout: float = 0.4,
+    retries: int = 0,
+    delay: float = 0.05,
+    stop_after_timeouts: int = 0,
+    on_log: Log | None = None,
+    cancel: Cancel | None = None,
+) -> list[DiscoveredDevice]:
+    """Raw RTU frames on a TCP socket. This is not Modbus TCP."""
+    found: list[DiscoveredDevice] = []
+    log = on_log or (lambda _message: None)
+    host_list = parse_hosts(hosts)
+    units = _unit_range(unit_start, unit_end)
+    for host in host_list:
+        if cancel and cancel():
+            log("Cancelled")
+            break
+        if not tcp_port_open(host, port, connect_timeout):
+            log(f"{host}:{port} closed")
+            continue
+        log(f"{host}:{port} open (RTU over TCP) — sweeping unit IDs {units[0]}–{units[-1]}")
+        try:
+            with ReadOnlyClient(transport="rtu_tcp", host=host, port=port, timeout=timeout, framing="rtu") as client:
+                found.extend(
+                    _sweep(
+                        client,
+                        units,
+                        transport="rtu_tcp",
+                        host=host,
+                        port=port,
+                        serial_port="",
+                        baud=0,
+                        parity="N",
+                        stopbits=1,
+                        bytesize=8,
+                        framing="rtu",
+                        retries=retries,
+                        delay=delay,
+                        stop_after_timeouts=stop_after_timeouts,
+                        log=log,
+                        cancel=cancel,
+                    )
+                )
+        except ReadFailure as exc:
+            log(f"{host}:{port} connection failed: {exc.message}")
+    return found
+
+
+def discover_serial(
+    *,
+    kind: str = "rs232",
+    framing: str = "rtu",
+    serial_port: str,
+    baud: int = 9600,
+    parity: str = "N",
+    stopbits: float = 1,
+    bytesize: int = 8,
+    rts_mode: str = "off",
+    echo_suppress: bool = False,
+    unit_start: int = 1,
+    unit_end: int = 32,
+    timeout: float = 0.4,
+    retries: int = 0,
+    delay: float = 0.05,
+    stop_after_timeouts: int = 8,
+    on_log: Log | None = None,
+    cancel: Cancel | None = None,
+) -> list[DiscoveredDevice]:
+    log = on_log or (lambda _message: None)
+    units = _unit_range(unit_start, unit_end)
+    frame = "ASCII" if framing == "ascii" else "RTU"
+    log(
+        f"{serial_port} {kind} {frame} @ {baud} {bytesize}{parity.upper()}{stopbits} — "
+        f"sweeping slave IDs {units[0]}–{units[-1]}"
+    )
+    with ReadOnlyClient(
+        transport=kind,
+        serial_port=serial_port,
+        baudrate=baud,
+        parity=parity,
+        stopbits=stopbits,
+        bytesize=bytesize,
+        timeout=timeout,
+        framing=framing,
+        rts_mode=rts_mode,
+        echo_suppress=echo_suppress,
+    ) as client:
+        return _sweep(
+            client,
+            units,
+            transport=kind,
+            host="",
+            port=0,
+            serial_port=serial_port,
+            baud=baud,
+            parity=parity,
+            stopbits=int(stopbits) if float(stopbits) == int(stopbits) else stopbits,
+            bytesize=bytesize,
+            framing=framing,
+            rts_mode=rts_mode,
+            echo_suppress=echo_suppress,
+            retries=retries,
+            delay=delay,
+            stop_after_timeouts=stop_after_timeouts,
+            log=log,
+            cancel=cancel,
+        )
 
 
 def discover_rtu(
@@ -150,38 +269,23 @@ def discover_rtu(
     on_log: Log | None = None,
     cancel: Cancel | None = None,
 ) -> list[DiscoveredDevice]:
-    log = on_log or (lambda _message: None)
-    units = _unit_range(unit_start, unit_end)
-    log(
-        f"{serial_port} @ {baud} {bytesize}{parity.upper()}{stopbits} — "
-        f"sweeping slave IDs {units[0]}–{units[-1]}"
-    )
-    with ReadOnlyClient(
-        transport="rtu",
+    return discover_serial(
+        kind="rs232",
+        framing="rtu",
         serial_port=serial_port,
-        baudrate=baud,
+        baud=baud,
         parity=parity,
         stopbits=stopbits,
         bytesize=bytesize,
+        unit_start=unit_start,
+        unit_end=unit_end,
         timeout=timeout,
-    ) as client:
-        return _sweep(
-            client,
-            units,
-            transport="rtu",
-            host="",
-            port=0,
-            serial_port=serial_port,
-            baud=baud,
-            parity=parity,
-            stopbits=stopbits,
-            bytesize=bytesize,
-            retries=retries,
-            delay=delay,
-            stop_after_timeouts=stop_after_timeouts,
-            log=log,
-            cancel=cancel,
-        )
+        retries=retries,
+        delay=delay,
+        stop_after_timeouts=stop_after_timeouts,
+        on_log=on_log,
+        cancel=cancel,
+    )
 
 
 def _sweep(
@@ -196,6 +300,9 @@ def _sweep(
     parity: str,
     stopbits: int,
     bytesize: int,
+    framing: str = "",
+    rts_mode: str = "off",
+    echo_suppress: bool = False,
     retries: int,
     delay: float,
     stop_after_timeouts: int,
@@ -244,6 +351,9 @@ def _sweep(
             parity=parity,
             stopbits=stopbits,
             bytesize=bytesize,
+            framing=framing,
+            rts_mode=rts_mode,
+            echo_suppress=echo_suppress,
             unit_id=unit_id,
             vendor=(identity or {}).get("vendor", ""),
             product_code=(identity or {}).get("product_code", ""),

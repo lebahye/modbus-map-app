@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS devices (
     parity TEXT NOT NULL DEFAULT 'N',
     stopbits INTEGER NOT NULL DEFAULT 1,
     bytesize INTEGER NOT NULL DEFAULT 8,
+    framing TEXT NOT NULL DEFAULT '',
+    rts_mode TEXT NOT NULL DEFAULT 'off',
+    echo_suppress INTEGER NOT NULL DEFAULT 0,
     unit_id INTEGER NOT NULL,
     label TEXT NOT NULL DEFAULT '',
     vendor TEXT NOT NULL DEFAULT '',
@@ -123,6 +126,18 @@ class Store:
         self._lock = threading.Lock()
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            self._migrate(conn)
+            conn.commit()
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        have = {row["name"] for row in conn.execute("PRAGMA table_info(devices)")}
+        for name, ddl in (
+            ("framing", "ALTER TABLE devices ADD COLUMN framing TEXT NOT NULL DEFAULT ''"),
+            ("rts_mode", "ALTER TABLE devices ADD COLUMN rts_mode TEXT NOT NULL DEFAULT 'off'"),
+            ("echo_suppress", "ALTER TABLE devices ADD COLUMN echo_suppress INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in have:
+                conn.execute(ddl)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30)
@@ -195,9 +210,10 @@ class Store:
                     """
                     INSERT INTO devices (
                         transport, host, port, serial_port, baud, parity, stopbits, bytesize,
+                        framing, rts_mode, echo_suppress,
                         unit_id, label, vendor, product_code, revision, product_name, model,
                         vendor_url, user_application, identity_supported, probe_note, last_seen, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         device.transport,
@@ -208,6 +224,9 @@ class Store:
                         device.parity,
                         device.stopbits,
                         device.bytesize,
+                        device.framing,
+                        device.rts_mode,
+                        1 if device.echo_suppress else 0,
                         device.unit_id,
                         label,
                         device.vendor,
@@ -231,7 +250,8 @@ class Store:
             conn.execute(
                 """
                 UPDATE devices SET
-                    baud = ?, parity = ?, stopbits = ?, bytesize = ?, label = ?,
+                    baud = ?, parity = ?, stopbits = ?, bytesize = ?,
+                    framing = ?, rts_mode = ?, echo_suppress = ?, label = ?,
                     vendor = ?, product_code = ?, revision = ?, product_name = ?, model = ?,
                     vendor_url = ?, user_application = ?, identity_supported = ?, probe_note = ?,
                     last_seen = ?
@@ -242,6 +262,9 @@ class Store:
                     device.parity,
                     device.stopbits,
                     device.bytesize,
+                    device.framing,
+                    device.rts_mode,
+                    1 if device.echo_suppress else 0,
                     label,
                     device.vendor,
                     device.product_code,

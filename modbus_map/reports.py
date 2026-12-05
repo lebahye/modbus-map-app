@@ -363,7 +363,9 @@ def _ordered(points: list[dict]) -> list[dict]:
 
 
 def _connection(point: dict) -> str:
-    if point.get("transport") == "rtu" or (not point.get("host") and point.get("serial_port")):
+    if point.get("transport") in ("rtu", "rs232", "rs485_2", "rs485_4") or (
+        not point.get("host") and point.get("serial_port")
+    ):
         return str(point.get("serial_port") or "")
     return f"{point.get('host')}:{point.get('port')}"
 

@@ -14,9 +14,21 @@ const state = {
   filter: "",
   deviceFilter: "",
   selectedOnly: false,
+  serialPorts: [],
+  testResult: null,
   discoverForm: {
+    kind: "tcp",
+    framing: "rtu",
     hosts: "",
     port: 502,
+    gateway_port: 4001,
+    serial_port: "",
+    baud: 9600,
+    parity: "N",
+    stopbits: 1,
+    bytesize: 8,
+    rts_mode: "off",
+    echo_suppress: false,
     unit_start: 1,
     unit_end: 32,
     timeout: 0.8,
@@ -24,16 +36,8 @@ const state = {
     delay_ms: 100,
     stop_after_timeouts: 6,
     then_scan: false,
-    serial_port: "COM3",
-    baud: 9600,
-    parity: "N",
-    stopbits: 1,
-    bytesize: 8,
-    rtu_unit_start: 1,
-    rtu_unit_end: 247,
-    rtu_timeout: 0.4,
-    rtu_delay_ms: 80,
-    rtu_stop_after: 8,
+    test_unit: 1,
+    test_address: 0,
   },
   scanForm: {
     coil: true, coilStart: 0, coilCount: 32,
@@ -266,49 +270,120 @@ function step(n, title, text, hash) {
   return `<button class="step" type="button" data-nav="${hash}"><div class="n">0${n}</div><strong>${title}</strong><span class="muted">${text}</span></button>`;
 }
 
-function paintDiscover() {
+const CONNECTION_KINDS = [
+  ["tcp", "Modbus TCP", "Ethernet. MBAP framing on port 502."],
+  ["rtu_tcp", "RTU over TCP", "Raw RTU on a TCP socket. For an Ethernet-to-serial gateway."],
+  ["rs232", "RS-232", "Serial, point to point. RTU or ASCII."],
+  ["rs485_2", "RS-485 2-wire", "Half duplex. One twisted pair. RTS toggles direction."],
+  ["rs485_4", "RS-485 4-wire", "Full duplex. Separate transmit and receive pairs."],
+];
+
+function serialKind(kind) {
+  return kind === "rs232" || kind === "rs485_2" || kind === "rs485_4";
+}
+
+function frameGapMs(form) {
+  const baud = Number(form.baud) || 9600;
+  if (baud > 19200) return "1.75";
+  const bits = 1 + Number(form.bytesize) + (form.parity === "N" ? 0 : 1) + Number(form.stopbits);
+  return ((3.5 * bits / baud) * 1000).toFixed(2);
+}
+
+async function paintDiscover() {
+  const token = render.token;
+  try {
+    state.serialPorts = (await api("/api/serial-ports")).ports || [];
+  } catch {
+    state.serialPorts = [];
+  }
+  if (token !== render.token) return;
   const form = state.discoverForm;
+  const kind = form.kind;
+  const serial = serialKind(kind);
+  const portOptions = state.serialPorts.map((port) => {
+    const label = port.description && port.description !== port.device
+      ? `${port.device} — ${port.description}`
+      : port.device;
+    return `<option value="${esc(port.device)}" ${form.serial_port === port.device ? "selected" : ""}>${esc(label)}</option>`;
+  }).join("");
+  const test = state.testResult
+    ? `<div class="${state.testResult.ok ? "note" : "caution"}" style="margin-top:12px"><strong>${esc(state.testResult.title)}</strong>${esc(state.testResult.message)}${state.testResult.hint ? `<div style="margin-top:6px">${esc(state.testResult.hint)}</div>` : ""}</div>`
+    : "";
   document.getElementById("top-actions").innerHTML = `
     <button class="btn primary" type="button" data-action="demo-scan">Scan the simulator</button>`;
   document.getElementById("view").innerHTML = `
     <div class="stack">
       <section class="card">
-        <h2>Modbus TCP</h2>
-        <p class="muted">One host, a dash range, a comma list, or a small CIDR. A gateway is one IP with many unit IDs — leave “stop after timeouts” at 0 so a gap does not end the sweep.</p>
+        <h2>Connection</h2>
+        <p class="muted">Pick how this PC reaches the devices. Every option is read-only, and discovery waits between requests.</p>
+        <div class="kinds" style="margin-top:12px">
+          ${CONNECTION_KINDS.map(([id, title, text]) => `
+            <button type="button" class="${kind === id ? "active" : ""}" data-action="set-kind" data-kind="${id}">
+              <strong>${title}</strong><span>${text}</span>
+            </button>`).join("")}
+        </div>
+      </section>
+      <section class="card">
+        <h2>${esc(CONNECTION_KINDS.find((item) => item[0] === kind)[1])}</h2>
+        ${kind === "tcp" ? `<p class="muted">One host, a dash range, a comma list, or a small CIDR. A gateway is one IP with many unit IDs — set “stop after timeouts” to 0 so a gap does not end the sweep.</p>` : ""}
+        ${kind === "rtu_tcp" ? `<p class="muted">The gateway forwards raw Modbus RTU frames. This is not Modbus TCP, so do not point it at port 502 unless that gateway really speaks RTU there. A common gateway port is 4001 or 5020.</p>` : ""}
+        ${serial ? `<p class="muted">Ports are the ones this computer can see right now. On macOS, open a <span class="mono">/dev/cu.*</span> port, not <span class="mono">/dev/tty.*</span>. ASCII is often 7 data bits, even parity, 1 stop bit. RTU is almost always 8N1.</p>` : ""}
         <div class="fields" style="margin-top:12px">
-          <div class="field wide"><label>Hosts</label><input data-bind="discoverForm.hosts" value="${esc(form.hosts)}" placeholder="10.20.1.10-10.20.1.40" /></div>
-          <div class="field"><label>Port</label><input type="number" data-bind="discoverForm.port" value="${esc(form.port)}" /></div>
-          <div class="field"><label>Delay (ms)</label><input type="number" data-bind="discoverForm.delay_ms" value="${esc(form.delay_ms)}" /></div>
+          ${serial ? "" : `
+            <div class="field wide"><label>Hosts</label><input data-bind="discoverForm.hosts" value="${esc(form.hosts)}" placeholder="${kind === "tcp" ? "10.20.1.10-10.20.1.40" : "10.20.1.50"}" /></div>
+            <div class="field"><label>${kind === "tcp" ? "Modbus TCP port" : "Gateway TCP port"}</label><input type="number" data-bind="discoverForm.${kind === "tcp" ? "port" : "gateway_port"}" value="${esc(kind === "tcp" ? form.port : form.gateway_port)}" /></div>
+          `}
+          ${serial ? `
+            <div class="field wide"><label>Serial port</label>
+              <select id="serial-port-select" data-bind="discoverForm.serial_port">
+                <option value="">Choose a port</option>
+                ${portOptions}
+                ${form.serial_port && !state.serialPorts.some((port) => port.device === form.serial_port) ? `<option value="${esc(form.serial_port)}" selected>${esc(form.serial_port)}</option>` : ""}
+              </select>
+            </div>
+            <div class="field"><label>Or type a name</label><input data-bind="discoverForm.serial_port" value="${esc(form.serial_port)}" placeholder="COM3 or /dev/cu.usbserial-1" /></div>
+            <div class="field"><label>Baud</label>
+              <select data-bind="discoverForm.baud">${[1200,2400,4800,9600,19200,38400,57600,115200].map((b) => `<option value="${b}" ${Number(form.baud)===b?"selected":""}>${b}</option>`).join("")}</select>
+            </div>
+            <div class="field"><label>Data bits</label>
+              <select data-bind="discoverForm.bytesize">${[8,7].map((b) => `<option value="${b}" ${Number(form.bytesize)===b?"selected":""}>${b}</option>`).join("")}</select>
+            </div>
+            <div class="field"><label>Parity</label>
+              <select data-bind="discoverForm.parity">${["N","E","O"].map((p) => `<option value="${p}" ${form.parity===p?"selected":""}>${p}</option>`).join("")}</select>
+            </div>
+            <div class="field"><label>Stop bits</label>
+              <select data-bind="discoverForm.stopbits">${[1, 1.5, 2].map((p) => `<option value="${p}" ${Number(form.stopbits)===p?"selected":""}>${p}</option>`).join("")}</select>
+            </div>
+            <div class="field"><label>Framing</label>
+              <select data-bind="discoverForm.framing">
+                <option value="rtu" ${form.framing==="rtu"?"selected":""}>Modbus RTU</option>
+                <option value="ascii" ${form.framing==="ascii"?"selected":""}>Modbus ASCII</option>
+              </select>
+            </div>
+            <div class="field"><label>RS-485 direction</label>
+              <select data-bind="discoverForm.rts_mode">
+                <option value="off" ${form.rts_mode==="off"?"selected":""}>RTS left alone</option>
+                <option value="toggle" ${form.rts_mode==="toggle"?"selected":""}>Toggle RTS while transmitting</option>
+              </select>
+            </div>
+            <label class="check field wide"><input type="checkbox" data-bind="discoverForm.echo_suppress" ${form.echo_suppress ? "checked" : ""}/> Suppress local echo (the adapter copies transmitted bytes back)</label>
+            <p class="field full muted">Silent gap between RTU frames at these settings: ${frameGapMs(form)} ms. That is 3.5 character times, or 1.75 ms above 19200 baud. The app waits at least that long, plus the delay below.</p>
+          ` : ""}
           <div class="field"><label>Unit from</label><input type="number" data-bind="discoverForm.unit_start" value="${esc(form.unit_start)}" /></div>
           <div class="field"><label>Unit to</label><input type="number" data-bind="discoverForm.unit_end" value="${esc(form.unit_end)}" /></div>
           <div class="field"><label>Timeout (s)</label><input type="number" step="0.1" data-bind="discoverForm.timeout" value="${esc(form.timeout)}" /></div>
+          <div class="field"><label>Delay (ms)</label><input type="number" data-bind="discoverForm.delay_ms" value="${esc(form.delay_ms)}" /></div>
           <div class="field"><label>Extra retries</label><input type="number" data-bind="discoverForm.retries" value="${esc(form.retries)}" /></div>
           <div class="field"><label>Stop after timeouts</label><input type="number" data-bind="discoverForm.stop_after_timeouts" value="${esc(form.stop_after_timeouts)}" /></div>
-          <label class="check field wide"><input type="checkbox" data-bind="discoverForm.then_scan" ${form.then_scan ? "checked" : ""}/> Scan registers and auto-match templates after discovery</label>
+          <div class="field"><label>Test unit ID</label><input type="number" data-bind="discoverForm.test_unit" value="${esc(form.test_unit)}" /></div>
+          <div class="field"><label>Test address</label><input type="number" data-bind="discoverForm.test_address" value="${esc(form.test_address)}" /></div>
+          <label class="check field wide"><input type="checkbox" data-bind="discoverForm.then_scan" ${form.then_scan ? "checked" : ""}/> After discovery, scan registers and auto-match templates</label>
         </div>
-        <div style="margin-top:12px"><button class="btn primary" type="button" data-action="discover-tcp">Discover TCP</button></div>
-      </section>
-      <section class="card">
-        <h2>Modbus RTU</h2>
-        <p class="muted">The serial port on this PC. Slave IDs 1–247. A silent bus costs a timeout per ID, so keep the timeout short and the delay honest.</p>
-        <div class="fields" style="margin-top:12px">
-          <div class="field"><label>Port</label><input data-bind="discoverForm.serial_port" value="${esc(form.serial_port)}" placeholder="COM3" /></div>
-          <div class="field"><label>Baud</label>
-            <select data-bind="discoverForm.baud">${[1200,2400,4800,9600,19200,38400,57600,115200].map((b) => `<option ${Number(form.baud)===b?"selected":""}>${b}</option>`).join("")}</select>
-          </div>
-          <div class="field"><label>Parity</label>
-            <select data-bind="discoverForm.parity">${["N","E","O"].map((p) => `<option ${form.parity===p?"selected":""}>${p}</option>`).join("")}</select>
-          </div>
-          <div class="field"><label>Stop bits</label>
-            <select data-bind="discoverForm.stopbits">${[1,2].map((p) => `<option ${Number(form.stopbits)===p?"selected":""}>${p}</option>`).join("")}</select>
-          </div>
-          <div class="field"><label>Unit from</label><input type="number" data-bind="discoverForm.rtu_unit_start" value="${esc(form.rtu_unit_start)}" /></div>
-          <div class="field"><label>Unit to</label><input type="number" data-bind="discoverForm.rtu_unit_end" value="${esc(form.rtu_unit_end)}" /></div>
-          <div class="field"><label>Timeout (s)</label><input type="number" step="0.1" data-bind="discoverForm.rtu_timeout" value="${esc(form.rtu_timeout)}" /></div>
-          <div class="field"><label>Delay (ms)</label><input type="number" data-bind="discoverForm.rtu_delay_ms" value="${esc(form.rtu_delay_ms)}" /></div>
-          <div class="field"><label>Stop after timeouts</label><input type="number" data-bind="discoverForm.rtu_stop_after" value="${esc(form.rtu_stop_after)}" /></div>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="btn" type="button" data-action="test-connection">Test connection</button>
+          <button class="btn primary" type="button" data-action="discover-go">Discover</button>
         </div>
-        <div style="margin-top:12px"><button class="btn" type="button" data-action="discover-rtu">Discover RTU</button></div>
+        <div id="test-result">${test}</div>
       </section>
       <section class="card">
         <div class="toolbar"><h2 style="margin-right:auto">Activity</h2><span id="job-status"></span>
@@ -727,6 +802,36 @@ async function download(path, body, fallback) {
   URL.revokeObjectURL(link.href);
 }
 
+function connectionBody() {
+  const form = state.discoverForm;
+  const serial = serialKind(form.kind);
+  return {
+    transport: form.kind,
+    framing: serial ? form.framing : (form.kind === "rtu_tcp" ? "rtu" : "socket"),
+    hosts: form.hosts,
+    port: form.kind === "rtu_tcp" ? Number(form.gateway_port) : Number(form.port),
+    serial_port: form.serial_port,
+    baud: Number(form.baud),
+    parity: form.parity,
+    stopbits: Number(form.stopbits),
+    bytesize: Number(form.bytesize),
+    rts_mode: serial ? form.rts_mode : "off",
+    echo_suppress: Boolean(form.echo_suppress),
+    unit_start: Number(form.unit_start),
+    unit_end: Number(form.unit_end),
+    timeout: Number(form.timeout),
+    retries: Number(form.retries || 0),
+    delay_ms: Number(form.delay_ms),
+    stop_after_timeouts: Number(form.stop_after_timeouts),
+    then_scan: Boolean(form.then_scan),
+    then_match: true,
+    chunk: 32,
+    test_unit: Number(form.test_unit || 1),
+    test_address: Number(form.test_address || 0),
+    test_function: "holding",
+  };
+}
+
 const actions = {
   async "save-settings"() {
     state.settings = await api("/api/settings", {
@@ -748,6 +853,7 @@ const actions = {
   async "demo-scan"() {
     if (!state.simulator?.running) await api("/api/simulator/start", { method: "POST" });
     await refreshSim();
+    state.discoverForm.kind = "tcp";
     state.discoverForm.hosts = "127.0.0.1";
     state.discoverForm.port = state.simulator.port;
     state.discoverForm.unit_start = 1;
@@ -758,59 +864,41 @@ const actions = {
     state.discoverForm.stop_after_timeouts = 0;
     state.discoverForm.then_scan = true;
     go("discover");
-    await actions["discover-tcp"]();
+    await actions["discover-go"]();
   },
-  async "discover-tcp"() {
-    const form = state.discoverForm;
+  "set-kind"(button) {
+    const kind = button.dataset.kind;
+    state.discoverForm.kind = kind;
+    if (kind === "rs485_2") state.discoverForm.rts_mode = "toggle";
+    if (kind === "rs232" || kind === "rs485_4") state.discoverForm.rts_mode = "off";
+    state.testResult = null;
+    paintDiscover();
+  },
+  async "test-connection"() {
+    state.testResult = await api("/api/connections/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(connectionBody()),
+    });
+    const slot = document.getElementById("test-result");
+    if (!slot) {
+      await paintDiscover();
+      return;
+    }
+    const result = state.testResult;
+    slot.innerHTML = `<div class="${result.ok ? "note" : "caution"}" style="margin-top:12px"><strong>${esc(result.title)}</strong>${esc(result.message)}${result.hint ? `<div style="margin-top:6px">${esc(result.hint)}</div>` : ""}</div>`;
+  },
+  async "discover-go"() {
     const job = await api("/api/discover", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        transport: "tcp",
-        hosts: form.hosts,
-        port: Number(form.port),
-        unit_start: Number(form.unit_start),
-        unit_end: Number(form.unit_end),
-        timeout: Number(form.timeout),
-        retries: Number(form.retries),
-        delay_ms: Number(form.delay_ms),
-        stop_after_timeouts: Number(form.stop_after_timeouts),
-        then_scan: Boolean(form.then_scan),
-        then_match: true,
-        chunk: 32,
-      }),
+      body: JSON.stringify(connectionBody()),
     });
     state.job = job;
     if (route().name !== "discover") go("discover");
     else paintJob();
     const finished = await watchJob(job.id);
     if (finished.status === "error") throw new Error(finished.error || "Discovery failed");
-    toast(`Found ${finished.result?.count ?? 0} devices`);
-    go("devices");
-  },
-  async "discover-rtu"() {
-    const form = state.discoverForm;
-    const job = await api("/api/discover", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        transport: "rtu",
-        serial_port: form.serial_port,
-        baud: Number(form.baud),
-        parity: form.parity,
-        stopbits: Number(form.stopbits),
-        bytesize: Number(form.bytesize),
-        unit_start: Number(form.rtu_unit_start),
-        unit_end: Number(form.rtu_unit_end),
-        timeout: Number(form.rtu_timeout),
-        delay_ms: Number(form.rtu_delay_ms),
-        stop_after_timeouts: Number(form.rtu_stop_after),
-        retries: 0,
-      }),
-    });
-    state.job = job;
-    const finished = await watchJob(job.id);
-    if (finished.status === "error") throw new Error(finished.error || "RTU discovery failed");
     toast(`Found ${finished.result?.count ?? 0} devices`);
     go("devices");
   },

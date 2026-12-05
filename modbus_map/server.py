@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from modbus_map import __version__
+from modbus_map.diagnose import probe_connection
 from modbus_map.engine import (
     DEFAULT_RANGES,
     all_points,
@@ -28,6 +29,8 @@ from modbus_map.engine import (
 )
 from modbus_map.library import parse_template_csv, parse_template_xlsx, template_to_csv, template_to_xlsx
 from modbus_map.paths import static_dir
+from modbus_map.ports import list_serial_ports
+from modbus_map.timing import BAUD_RATES
 from modbus_map.reports import build_csv, build_pdf
 from modbus_map.simulator import Simulator
 from modbus_map.store import Store
@@ -97,13 +100,16 @@ class SettingsIn(BaseModel):
 
 class DiscoverIn(BaseModel):
     transport: str = "tcp"
+    framing: str = ""
     hosts: str = ""
     port: int = 502
     serial_port: str = ""
     baud: int = 9600
     parity: str = "N"
-    stopbits: int = 1
+    stopbits: float = 1
     bytesize: int = 8
+    rts_mode: str = "off"
+    echo_suppress: bool = False
     unit_start: int = Field(default=1, ge=1, le=247)
     unit_end: int = Field(default=32, ge=1, le=247)
     timeout: float = Field(default=0.8, ge=0.05, le=30)
@@ -115,6 +121,9 @@ class DiscoverIn(BaseModel):
     then_match: bool = True
     chunk: int = Field(default=32, ge=1, le=125)
     ranges: list[dict] | None = None
+    test_unit: int = Field(default=1, ge=1, le=247)
+    test_address: int = Field(default=0, ge=0, le=65535)
+    test_function: str = "holding"
 
 
 class ScanIn(BaseModel):
@@ -261,6 +270,32 @@ def create_app(
     def simulator_stop() -> dict:
         simulator.stop()
         return simulator_status()
+
+    @app.get("/api/serial-ports")
+    def serial_ports() -> dict:
+        return {"ports": list_serial_ports()}
+
+    @app.post("/api/connections/test")
+    def connection_test(body: DiscoverIn) -> dict:
+        _validate_discover(body, single_host=True)
+        host = ""
+        if body.transport in {"tcp", "rtu_tcp"}:
+            from modbus_map.hosts import parse_hosts
+
+            hosts = parse_hosts(body.hosts)
+            if len(hosts) != 1:
+                raise HTTPException(400, "Test connection checks one host. Enter a single IP address.")
+            host = hosts[0]
+        try:
+            return probe_connection(
+                {
+                    **body.model_dump(),
+                    "host": host,
+                    "unit_start": body.test_unit,
+                }
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/discover")
     def start_discover(body: DiscoverIn) -> dict:
@@ -611,17 +646,31 @@ def create_app(
     return app
 
 
-def _validate_discover(body: DiscoverIn) -> None:
+def _validate_discover(body: DiscoverIn, single_host: bool = False) -> None:
     if body.unit_end < body.unit_start:
         raise HTTPException(400, "Unit ID range goes backwards")
-    if body.transport == "tcp" and not body.hosts.strip():
+    serial = body.transport in {"rtu", "rs232", "rs485_2", "rs485_4"}
+    if body.transport in {"tcp", "rtu_tcp"} and not body.hosts.strip():
         raise HTTPException(400, "Enter a host, range, or CIDR")
-    if body.transport == "rtu" and not body.serial_port.strip():
-        raise HTTPException(400, "Enter a serial port, for example COM3")
+    if serial and not body.serial_port.strip():
+        raise HTTPException(400, "Choose a serial port")
     if body.parity.upper() not in {"N", "E", "O"}:
         raise HTTPException(400, "Parity must be N, E, or O")
-    if body.transport not in {"tcp", "rtu"}:
-        raise HTTPException(400, "Transport must be tcp or rtu")
+    if body.transport not in {"tcp", "rtu_tcp", "rtu", "rs232", "rs485_2", "rs485_4"}:
+        raise HTTPException(400, "Unknown connection type")
+    if body.baud not in BAUD_RATES:
+        raise HTTPException(400, "Baud must be 1200, 2400, 4800, 9600, 19200, 38400, 57600, or 115200")
+    if body.bytesize not in (7, 8):
+        raise HTTPException(400, "Data bits must be 7 or 8")
+    if body.stopbits not in (1, 1.5, 2):
+        raise HTTPException(400, "Stop bits must be 1, 1.5, or 2")
+    if body.framing not in {"", "socket", "rtu", "ascii"}:
+        raise HTTPException(400, "Framing must be RTU or ASCII")
+    if body.framing == "ascii" and not serial:
+        raise HTTPException(400, "Modbus ASCII is a serial framing. Use RTU over TCP for an Ethernet-to-serial gateway.")
+    if body.rts_mode not in {"off", "toggle"}:
+        raise HTTPException(400, "RTS mode must be off or toggle")
+    _ = single_host
 
 
 def _public_device(device: dict) -> dict:

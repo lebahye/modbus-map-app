@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 from modbus_map.client import ReadOnlyClient
 from modbus_map.decode import decode_point, format_engineering, modbus_reference, register_width
-from modbus_map.discover import discover_rtu, discover_tcp
+from modbus_map.discover import discover_rtu, discover_rtu_tcp, discover_serial, discover_tcp
 from modbus_map.errors import DecodeError, ReadFailure
 from modbus_map.library import match_templates
 from modbus_map.points import clean_point
@@ -50,17 +50,31 @@ def discover_and_save(store: Store, params: dict, log: Log, cancel: Cancel) -> d
             connect_timeout=float(params.get("connect_timeout") or 0.4),
             **kwargs,
         )
-    elif transport == "rtu":
-        found = discover_rtu(
+    elif transport == "rtu_tcp":
+        found = discover_rtu_tcp(
+            hosts=str(params.get("hosts") or ""),
+            port=int(params.get("port") or 4001),
+            connect_timeout=float(params.get("connect_timeout") or 0.4),
+            **kwargs,
+        )
+    elif transport in ("rtu", "rs232", "rs485_2", "rs485_4"):
+        kind = "rs232" if transport == "rtu" else transport
+        framing = str(params.get("framing") or "rtu")
+        rts_mode = str(params.get("rts_mode") or ("toggle" if kind == "rs485_2" else "off"))
+        found = discover_serial(
+            kind=kind,
+            framing=framing,
             serial_port=str(params.get("serial_port") or ""),
             baud=int(params.get("baud") or 9600),
             parity=str(params.get("parity") or "N"),
-            stopbits=int(params.get("stopbits") or 1),
+            stopbits=float(params.get("stopbits") or 1),
             bytesize=int(params.get("bytesize") or 8),
+            rts_mode=rts_mode,
+            echo_suppress=bool(params.get("echo_suppress")),
             **kwargs,
         )
     else:
-        raise ValueError("Transport must be tcp or rtu")
+        raise ValueError("Unknown connection type")
     ids = [store.upsert_device(device) for device in found]
     log(f"Saved {len(ids)} device{'s' if len(ids) != 1 else ''}")
     if params.get("then_scan") and ids and not (cancel and cancel()):
@@ -512,18 +526,35 @@ def _clean_range(item: dict) -> dict:
 
 
 def _client_for(device: dict, timeout: float) -> ReadOnlyClient:
-    if device["transport"] == "tcp":
+    transport = device.get("transport") or "tcp"
+    framing = device.get("framing") or ""
+    if transport == "tcp":
         return ReadOnlyClient(
-            transport="tcp", host=device["host"], port=int(device["port"]), timeout=timeout
+            transport="tcp",
+            host=device["host"],
+            port=int(device["port"]),
+            timeout=timeout,
+            framing="socket",
+        )
+    if transport == "rtu_tcp":
+        return ReadOnlyClient(
+            transport="rtu_tcp",
+            host=device["host"],
+            port=int(device["port"]),
+            timeout=timeout,
+            framing="rtu",
         )
     return ReadOnlyClient(
-        transport="rtu",
+        transport=transport if transport != "rtu" else "rs232",
         serial_port=device["serial_port"],
         baudrate=int(device["baud"] or 9600),
         parity=device["parity"] or "N",
-        stopbits=int(device["stopbits"] or 1),
+        stopbits=float(device["stopbits"] or 1),
         bytesize=int(device["bytesize"] or 8),
         timeout=timeout,
+        framing=framing or "rtu",
+        rts_mode=device.get("rts_mode") or "off",
+        echo_suppress=bool(device.get("echo_suppress")),
     )
 
 
@@ -551,6 +582,10 @@ def points_for_template(rows: list[dict]) -> list[dict]:
 
 
 def connection_text(device: dict) -> str:
-    if device.get("transport") == "rtu":
+    transport = device.get("transport") or ""
+    if transport in ("rtu", "rs232", "rs485_2", "rs485_4") or (
+        not device.get("host") and device.get("serial_port")
+    ):
         return f"{device.get('serial_port')} unit {device.get('unit_id')}"
-    return f"{device.get('host')}:{device.get('port')} unit {device.get('unit_id')}"
+    label = " RTU/TCP" if transport == "rtu_tcp" else ""
+    return f"{device.get('host')}:{device.get('port')}{label} unit {device.get('unit_id')}"

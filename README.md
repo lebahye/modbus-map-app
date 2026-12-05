@@ -29,23 +29,57 @@ Until a template (or a label you type) is attached, a responding address is just
 
 ## Run it
 
-Python 3.11 or newer. Windows is the target; macOS and Linux work the same way.
+Python 3.11 or newer. The same tree runs on Windows and macOS (and Linux). There is no platform-specific dependency: serial ports go through pyserial, paths use `pathlib`, and the UI is a local browser.
 
-```bat
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python run.py
-```
+Double-click a launcher if you do not want to type the venv commands. It creates `.venv`, installs `requirements.txt`, and opens the browser at `http://127.0.0.1:8765`.
 
-On macOS or Linux, activate with `source .venv/bin/activate` instead. The browser opens to `http://127.0.0.1:8765`. The database, uploaded logo, and scan results live in a `data` folder next to where you launched it (next to the `.exe` if you package it).
+- Windows: `start.bat`
+- macOS: `start.command` (Finder) or `./start.sh` (Terminal)
 
-```bat
+The database, uploaded logo, and scans go in a `data` folder next to the directory you launched from. A packaged app keeps `data` next to the executable.
+
+```text
 python run.py --no-browser --port 8765 --sim-port 1502
 python run.py --no-simulator
 ```
 
-Useful flags: `--data-dir`, `--no-browser`, `--no-simulator`, `--sim-port`, `--port`, `--host`.
+Flags: `--data-dir`, `--no-browser`, `--no-simulator`, `--sim-port`, `--port`, `--host`.
+
+### Windows
+
+1. Install Python from [python.org](https://www.python.org/downloads/windows/). On the first installer page, check **Add python.exe to PATH**. The `py` launcher is enough if you prefer not to put Python on PATH.
+2. Unzip or clone this folder. Double-click `start.bat`, or in Command Prompt:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
+python run.py
+```
+
+Serial ports show up as `COM3`, `COM4`, and so on. If the list is empty, the USB serial driver is not installed. Install the driver for the chip in the adapter (FTDI, CH340/CH341, or Silicon Labs CP210x). Those are chipset drivers, not a particular brand of cable. After the driver is in, unplug and replug the adapter and refresh the port list. If Test connection says the port is busy, close any other terminal that has that COM port open.
+
+### macOS
+
+1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/macos/) or with Homebrew (`brew install python`). Do not use the old Python that used to ship with macOS; current macOS does not include a usable one.
+2. In Terminal, from this folder:
+
+```bash
+chmod +x start.command start.sh   # only the first time, if Finder will not run it
+./start.sh
+```
+
+Or double-click `start.command`. macOS may ask you to confirm the file in System Settings → Privacy & Security the first time.
+
+Serial ports have two names for one adapter. **Open the `/dev/cu.*` device** (callout). `/dev/tty.*` is the dial-in device and often sits there waiting for a modem signal that a USB adapter never raises. A typical callout name is `/dev/cu.usbserial-…` or `/dev/cu.usbmodem…`. `/dev/tty.usbserial-…` is the same hardware; prefer `cu`.
+
+USB serial chips need a driver before any `/dev/cu.*` node appears:
+
+- **FTDI** — macOS has an Apple driver for many FTDI chips. If the port never shows up, install the current FTDI VCP driver from FTDI.
+- **CH340 / CH341** — this chip is not covered by the built-in driver. Install the manufacturer's CH34x VCP driver, then replug the adapter. On recent macOS you may also have to allow the driver under Privacy & Security.
+- **CP210x** (Silicon Labs) — install the Silicon Labs VCP driver for macOS if the port is missing.
+
+The port list in the app is whatever the operating system is advertising, with the adapter's description next to the name. No port in the list means the driver or the cable, not the unit ID.
 
 ## Try it without hardware
 
@@ -63,6 +97,37 @@ The app starts a Modbus TCP simulator on `127.0.0.1:1502` unless you pass `--no-
 On the Overview page, **Scan the simulator** discovers `127.0.0.1`, sweeps units 1–16, scans the default ranges, and auto-matches the built-in templates. Unit 4 stays unlabeled on purpose. Holding register 15 on the air handler responds and is left unnamed, so you can see a raw address next to a labeled map.
 
 Temperatures, kilowatts, and airflow move a little with time, so a second live read is obviously a new read.
+
+## How to connect
+
+On Discover, pick one connection type. **Test connection** does a single read and says what went wrong in plain language: port busy, nothing listening, no response, a CRC that does not match (usually baud, parity, or noise), an illegal address (the link is up; that register is not), or a unit ID the gateway does not have. Discovery and scans stay paced. Nothing in this list writes to a device.
+
+| Type | What it is |
+| --- | --- |
+| Modbus TCP | Ethernet. Standard MBAP framing, usually port 502. Use a host, `10.20.1.10-10.20.1.40`, or a small CIDR. |
+| RTU over TCP | Raw Modbus RTU frames on a TCP socket, **not** Modbus TCP. This is how many Ethernet-to-serial gateways expose an RS-485 trunk. The port is whatever the gateway was given (often not 502). |
+| RS-232 | One serial cable, point to point. Choose Modbus RTU or Modbus ASCII. RTU is almost always 8 data bits, no parity, 1 stop bit. ASCII is often 7E1. |
+| RS-485 2-wire | One twisted pair, half duplex. The app can toggle RTS while it transmits, which is how a lot of USB adapters turn the driver on. Turn echo suppression on if the adapter copies every transmitted byte back onto the receive line. |
+| RS-485 4-wire | Separate transmit and receive pairs, full duplex. Leave RTS alone unless the adapter's manual says the driver-enable pin is still required. |
+
+Between RTU frames the app waits the Modbus serial-line gap: 3.5 character times, or 1.75 ms when the baud rate is above 19200. The Discover page shows the gap for the settings you picked. Your extra delay is added on top so a live controller is not flooded.
+
+### RS-232 wiring
+
+Three conductors are the usual minimum: the PC's TX to the device's RX, the PC's RX to the device's TX, and signal ground. A missing ground looks like a timeout or a CRC error even when the baud rate is right. Do not connect RS-232 (±5 to ±15 V) to an RS-485 terminal.
+
+### RS-485 wiring
+
+- **A and B.** The two data lines are a differential pair. Names vary (A/B, D+/D−, +/−). If a trunk is silent and the baud rate is already right, swap A and B at one end and test again.
+- **2-wire vs 4-wire.** 2-wire is one pair shared by transmit and receive. 4-wire is a transmit pair and a receive pair. Do not mix them on one trunk.
+- **Termination.** A 120 ohm resistor across the pair at each **end** of the trunk. Two resistors on a bus, not one per device. Skip them only on a very short bench lead.
+- **Biasing.** Idle fail-safe bias (a pull-up on one line and a pull-down on the other, usually at one place on the trunk) keeps the line in a known state when nobody is transmitting. Many gateways already have this. Adding a second bias network fights the first.
+- **Shield and ground.** Ground the cable shield at one end only, typically the panel that already has a solid ground. Connect signal common as the device manual shows. The shield is not a substitute for signal common.
+- **Direction.** On 2-wire, only one device drives the pair at a time. For adapters that need a driver-enable pin, choose **Toggle RTS while transmitting**.
+
+### USB adapters
+
+Buy for the chipset, not the logo on the housing. FTDI, CH340/CH341, and CP210x are the ones these steps cover. An adapter that does not show a COM port or a `/dev/cu.*` node needs that chipset's driver, then a replug. RS-485 adapters that use RTS as driver enable need the RTS toggle. Adapters that wire TX to RX locally need echo suppression.
 
 ## What you do with it
 
@@ -97,20 +162,26 @@ Supply Airflow,holding,10,float32,ABCD,1,0,CFM,,
 python -m pytest
 ```
 
-They cover register decoding (including the four 32-bit word orders), scan fallback (split on illegal address or an oversized count, do not split on illegal function, do not binary-search a timeout), template import/export and device-ID matching, PDF text and page numbers, and the full discover → scan → match → live read → PDF path against the simulator.
+They cover register decoding (including the four 32-bit word orders), scan fallback, template matching, PDF text, and the full discover → scan → match → live read → PDF and CSV path over Modbus TCP, RTU-over-TCP, and (on macOS and Linux) serial RTU and ASCII through a virtual serial pair. Windows CI runs the same suite except the virtual-serial tests, because Windows has no pseudo-terminal. GitHub Actions runs the suite on `windows-latest`, `macos-latest`, and `ubuntu-latest`.
 
-## Windows executable
+## Packaged app
 
-The supported way to run it is the virtualenv above. To hand someone a single file, [PyInstaller](https://pyinstaller.org/) can bundle it. From the repository root, with the venv active:
+Build on the operating system you are packaging for. PyInstaller does not cross-compile a Windows `.exe` from a Mac, or a Mac `.app` from Windows.
+
+From the repository root, with the venv active and `pip install pyinstaller`:
 
 ```bat
-pip install pyinstaller
 pyinstaller packaging\ModbusMAP.spec
 ```
 
-`dist\ModbusMAP.exe` is a console program so you can see the URL and any serial-port error. It still opens the browser. The `data` folder is created beside the exe. The spec collects the `pymodbus` submodules and the static files (UI and fonts). If a frozen build complains about a missing module, add it to `hiddenimports` in `packaging/ModbusMAP.spec`.
+```bash
+pyinstaller packaging/ModbusMAP.spec
+```
 
-Serial discovery needs an actual COM port. The TCP simulator does not.
+- **On Windows** the spec writes a one-file console program, `dist\ModbusMAP.exe`. The console stays so a missing COM port is visible. The browser still opens. `data` is created beside the exe.
+- **On macOS** the spec writes `dist/ModbusMAP.app`. Run it from Finder or with `open dist/ModbusMAP.app`. The first launch may need a right-click → Open because the app is not notarized. `data` is created beside the `.app`.
+
+The spec collects the `pymodbus` submodules and the UI files. If a frozen build reports a missing module, add it to `hiddenimports` in `packaging/ModbusMAP.spec`.
 
 ## Screenshots
 
@@ -118,7 +189,9 @@ The shots below are the simulator walkthrough: discover, scan, auto-match, point
 
 ![Overview, with the register-map caveat and the simulator](docs/screenshots/01-overview.png)
 
-![TCP and RTU discovery](docs/screenshots/02-discover.png)
+![Connection types: Ethernet, RTU-over-TCP, RS-232, and RS-485](docs/screenshots/02-discover.png)
+
+![RS-485 2-wire: port, baud, framing, RTS toggle, and the RTU frame gap](docs/screenshots/02-rs485.png)
 
 ![Devices after a simulator scan. Five templates matched; the IO module has no device ID](docs/screenshots/03-devices.png)
 
