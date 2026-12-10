@@ -15,10 +15,13 @@ def install_text(*, platform: str, arch: str = "") -> str:
         raise ValueError("platform must be windows or macos")
     machine = arch.strip() or "this runner"
     if platform == "macos":
+        cpu = _cpu_sentence(machine)
+        universal = "Apple Silicon and Intel" in cpu
+        extra = "This build runs on Apple Silicon and Intel.\n" if universal else f"This build is for {cpu} It is not a universal app.\n"
         lead = (
             "Modbus MAP for macOS\n"
             "This zip contains ModbusMAP.app. You do not need Python or a GitHub account.\n"
-            f"This build is for { _cpu_sentence(machine) } It is not a universal app.\n"
+            + extra
         )
     else:
         lead = (
@@ -51,6 +54,8 @@ def install_text(*, platform: str, arch: str = "") -> str:
 
 def _cpu_sentence(arch: str) -> str:
     lowered = arch.lower()
+    if lowered in ("universal", "universal2"):
+        return "Apple Silicon and Intel."
     if lowered in ("arm64", "aarch64"):
         return "Apple Silicon (arm64)."
     if lowered in ("x86_64", "amd64"):

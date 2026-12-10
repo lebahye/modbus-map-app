@@ -1,9 +1,9 @@
-# Build the unsigned Windows exe and macOS app when a version tag is pushed.
-# PyInstaller cannot cross-compile, so each zip is built on that operating system.
-# macos-latest is Apple Silicon; the zip name includes the CPU from uname -m.
+# Windows setup program and macOS disk image.
+# Pull requests build and install-test them. A v* tag also publishes the GitHub Release.
 name: release
 
 on:
+  pull_request:
   push:
     tags:
       - "v*"
@@ -11,18 +11,111 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    name: package (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows
-          - os: macos-latest
-            platform: macos
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install and build
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .venv
+          PY=.venv/Scripts/python.exe
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install -r requirements.txt pyinstaller
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          "$PY" -m PyInstaller --noconfirm packaging/ModbusMAP.spec
+
+      - name: Tag matches the app version
+        if: startswith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          GOT="$("$PY" -c 'from modbus_map.version import __version__; print(__version__)')"
+          test "$GOT" = "$TAG"
+
+      - name: Smoke-test the executable
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist/ModbusMAP.exe --headless --no-simulator --port 8767 --data-dir "${RUNNER_TEMP}/frozen-data" > frozen.log 2>&1 &
+          echo $! > frozen.pid
+          ok=0
+          for _ in $(seq 1 40); do
+            if curl -sf --max-time 5 http://127.0.0.1:8767/api/health; then ok=1; break; fi
+            sleep 0.5
+          done
+          kill "$(cat frozen.pid)" || true
+          test "$ok" = 1
+
+      - name: Find Inno Setup
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "Inno Setup is not on the image; installing the current Chocolatey package"
+            choco install innosetup -y --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe was not found" }
+          Write-Host "ISCC is at $iscc version $((Get-Item $iscc).VersionInfo.ProductVersion)"
+
+      - name: Compile the setup program
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\ModbusMAP.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem release-out | ForEach-Object { Write-Host $_.Name $_.Length }
+
+      - name: Install, launch, and uninstall silently
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = & .\.venv\Scripts\python.exe -c "from modbus_map.version import __version__; print(__version__)"
+          $setup = "release-out\ModbusMAP-Setup-$ver.exe"
+          if (-not (Test-Path $setup)) { throw "Missing $setup" }
+          & packaging\verify_windows_install.ps1 -SetupExe (Resolve-Path $setup).Path
+
+      - name: Zip the plain executable
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = & .\.venv\Scripts\python.exe -c "from modbus_map.version import __version__; print(__version__)"
+          $stage = Join-Path $env:RUNNER_TEMP "modbus-release"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          & .\.venv\Scripts\python.exe packaging\write_install_txt.py --platform windows --arch x86_64 --out "$stage\INSTALL.txt"
+          Copy-Item dist\ModbusMAP.exe "$stage\ModbusMAP.exe"
+          & .\.venv\Scripts\python.exe packaging\zip_release.py $stage "release-out\ModbusMAP-$ver-windows.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-out/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS disk image
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,74 +125,120 @@ jobs:
       - name: Install
         shell: bash
         run: |
+          set -euo pipefail
           python -m venv .venv
-          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          PY="$PWD/.venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install -r requirements.txt
-          "$PY" -m pip install pyinstaller
+          "$PY" -m pip install -r requirements.txt pyinstaller
           echo "PY=$PY" >> "$GITHUB_ENV"
 
       - name: Tag matches the app version
+        if: startswith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           GOT="$("$PY" -c 'from modbus_map.version import __version__; print(__version__)')"
-          echo "tag=$TAG app=$GOT"
           test "$GOT" = "$TAG"
 
-      - name: Build packaged app
-        shell: bash
-        run: |
-          "$PY" -m PyInstaller --noconfirm packaging/ModbusMAP.spec
-
-      - name: Smoke-test the packaged binary
-        shell: bash
-        run: |
-          if [ -f dist/ModbusMAP.exe ]; then BIN=dist/ModbusMAP.exe
-          elif [ -x dist/ModbusMAP.app/Contents/MacOS/ModbusMAP ]; then BIN=dist/ModbusMAP.app/Contents/MacOS/ModbusMAP
-          else BIN=dist/ModbusMAP
-          fi
-          "$BIN" --no-browser --no-simulator --port 8767 --data-dir "${RUNNER_TEMP}/frozen-data" > frozen.log 2>&1 &
-          echo $! > frozen.pid
-          ok=0
-          for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-            if curl -sf http://127.0.0.1:8767/api/health; then ok=1; break; fi
-            sleep 0.5
-          done
-          kill "$(cat frozen.pid)" || true
-          echo
-          test "$ok" = 1
-
-      - name: Zip the app and INSTALL.txt
+      - name: Build Apple Silicon and Intel, then one universal app
+        timeout-minutes: 25
         shell: bash
         run: |
           set -euo pipefail
-          VER="${GITHUB_REF_NAME#v}"
-          ARCH="$(uname -m)"
-          STAGE="${RUNNER_TEMP}/modbus-release"
+          "$PY" -m PyInstaller --noconfirm packaging/ModbusMAP.spec
+          mkdir -p "$RUNNER_TEMP/arch"
+          mv dist/ModbusMAP.app "$RUNNER_TEMP/arch/ModbusMAP-arm64.app"
+          rm -rf build dist
+          if ! arch -x86_64 /usr/bin/true; then
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+          curl -fsSL -o python-mac.pkg "https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg"
+          sudo installer -pkg python-mac.pkg -target /
+          arch -x86_64 /usr/local/bin/python3.12 -m venv .venv-x64
+          arch -x86_64 .venv-x64/bin/python -m pip install --upgrade pip
+          arch -x86_64 .venv-x64/bin/python -m pip install -r requirements.txt pyinstaller
+          arch -x86_64 .venv-x64/bin/python -c 'import platform; assert platform.machine() == "x86_64"'
+          arch -x86_64 .venv-x64/bin/python -m PyInstaller --noconfirm packaging/ModbusMAP.spec
+          mv dist/ModbusMAP.app "$RUNNER_TEMP/arch/ModbusMAP-x64.app"
+          rm -rf build dist
+          "$PY" packaging/make_universal_app.py \
+            "$RUNNER_TEMP/arch/ModbusMAP-arm64.app" \
+            "$RUNNER_TEMP/arch/ModbusMAP-x64.app" \
+            dist/ModbusMAP.app
+          lipo -info dist/ModbusMAP.app/Contents/MacOS/ModbusMAP | tee lipo.txt
+          grep -q arm64 lipo.txt
+          grep -q x86_64 lipo.txt
+          codesign --force --deep --sign - dist/ModbusMAP.app
+
+      - name: Smoke-test both CPU slices and the disk image
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$("$PY" -c 'from modbus_map.version import __version__; print(__version__)')"
+          BIN="dist/ModbusMAP.app/Contents/MacOS/ModbusMAP"
+          smoke() {
+            local arch="$1"
+            local port="$2"
+            local dir="$3"
+            if [ "$arch" = "arm64" ]; then
+              "$BIN" --headless --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
+            else
+              arch -x86_64 "$BIN" --headless --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
+            fi
+            echo $! > "$dir.pid"
+            local ok=0
+            for _ in $(seq 1 40); do
+              if curl -sf --max-time 5 "http://127.0.0.1:${port}/api/health" | grep -q read_only; then ok=1; break; fi
+              sleep 0.5
+            done
+            kill "$(cat "$dir.pid")" || true
+            wait "$(cat "$dir.pid")" || true
+            test "$ok" = 1
+          }
+          smoke arm64 8765 "${RUNNER_TEMP}/arm-data"
+          smoke x86_64 8765 "${RUNNER_TEMP}/x64-data"
+          STAGE="${RUNNER_TEMP}/dmg-root"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          "$PY" packaging/write_install_txt.py --platform "${{ matrix.platform }}" --arch "$ARCH" --out "$STAGE/INSTALL.txt"
-          if [ "${{ matrix.platform }}" = "windows" ]; then
-            cp dist/ModbusMAP.exe "$STAGE/ModbusMAP.exe"
-            NAME="ModbusMAP-${VER}-windows.zip"
-          else
-            cp -R dist/ModbusMAP.app "$STAGE/ModbusMAP.app"
-            NAME="ModbusMAP-${VER}-macos-${ARCH}.zip"
-          fi
+          cp -R dist/ModbusMAP.app "$STAGE/ModbusMAP.app"
+          ln -s /Applications "$STAGE/Applications"
           mkdir -p release-out
-          "$PY" packaging/zip_release.py "$STAGE" "release-out/${NAME}"
-          echo "$ARCH" > "release-out/${{ matrix.platform }}-arch.txt"
-          test -s "release-out/${NAME}"
+          hdiutil create -volname "Modbus MAP" -srcfolder "$STAGE" -ov -format UDZO "release-out/ModbusMAP-${VER}.dmg"
+          MOUNT="${RUNNER_TEMP}/modbus-dmg"
+          mkdir -p "$MOUNT"
+          hdiutil attach "release-out/ModbusMAP-${VER}.dmg" -nobrowse -mountpoint "$MOUNT"
+          test -d "$MOUNT/ModbusMAP.app"
+          test -L "$MOUNT/Applications"
+          test "$(readlink "$MOUNT/Applications")" = "/Applications"
+          "$MOUNT/ModbusMAP.app/Contents/MacOS/ModbusMAP" --headless --no-simulator --port 8765 --data-dir "${RUNNER_TEMP}/dmg-data" > dmg.log 2>&1 &
+          echo $! > dmg.pid
+          ok=0
+          for _ in $(seq 1 40); do
+            if curl -sf --max-time 5 http://127.0.0.1:8765/api/health | grep -q read_only; then ok=1; break; fi
+            sleep 0.5
+          done
+          kill "$(cat dmg.pid)" || true
+          hdiutil detach "$MOUNT" || hdiutil detach -force "$MOUNT"
+          test "$ok" = 1
+          ZIP_STAGE="${RUNNER_TEMP}/modbus-release"
+          rm -rf "$ZIP_STAGE"
+          mkdir -p "$ZIP_STAGE"
+          "$PY" packaging/write_install_txt.py --platform macos --arch universal2 --out "$ZIP_STAGE/INSTALL.txt"
+          cp -R dist/ModbusMAP.app "$ZIP_STAGE/ModbusMAP.app"
+          "$PY" packaging/zip_release.py "$ZIP_STAGE" "release-out/ModbusMAP-${VER}-macos-universal.zip"
+          echo universal2 > release-out/macos-arch.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.platform }}
-          path: release-out/**
+          name: release-macos
+          path: release-out/*
           if-no-files-found: error
 
   publish:
-    needs: build
+    name: Publish GitHub Release
+    needs: [windows, macos]
+    if: startswith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,31 +255,38 @@ jobs:
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
+          python3 packaging/release_notes.py --version "$VER" --out release-notes.md
           python3 - << PY
           from pathlib import Path
           from modbus_map.updates import changelog_notes
+          lead = Path("release-notes.md").read_text(encoding="utf-8").rstrip()
           notes = changelog_notes(Path("CHANGELOG.md").read_text(encoding="utf-8"), "${VER}")
-          found = list(Path("release-zips").rglob("macos-arch.txt"))
-          cpu = found[0].read_text(encoding="utf-8").strip() if found else "see the zip name"
           extra = (
               "\n\n"
-              "Downloads\n"
-              f"- Windows: ModbusMAP-${VER}-windows.zip is a one-file ModbusMAP.exe for 64-bit Windows.\n"
-              f"- macOS: ModbusMAP-${VER}-macos-{cpu}.zip is ModbusMAP.app for {cpu}. "
-              "GitHub's macos-latest runner builds this. It is not a universal binary.\n"
-              "Each zip includes INSTALL.txt. The builds are unsigned.\n"
+              "The setup program and the disk image are the files to open.\n"
+              f"ModbusMAP-${VER}-windows.zip and ModbusMAP-${VER}-macos-universal.zip are the same programs without an installer.\n"
+              "The builds are not code-signed.\n"
           )
-          Path("release-notes.md").write_text((notes or f"Modbus MAP ${VER}") + extra, encoding="utf-8")
+          Path("release-notes.md").write_text(lead + "\n\n" + notes + extra, encoding="utf-8")
           PY
-          mapfile -t zips < <(find release-zips -type f -name '*.zip' | sort)
-          printf 'zip: %s\n' "${zips[@]}"
-          test "${#zips[@]}" -ge 2
+          mapfile -t files < <(find release-zips -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) | sort)
+          printf 'file: %s\n' "${files[@]}"
+          exe=0
+          dmg=0
+          for file in "${files[@]}"; do
+            case "$file" in
+              *.exe) exe=$((exe + 1)) ;;
+              *.dmg) dmg=$((dmg + 1)) ;;
+            esac
+          done
+          test "$exe" -ge 1
+          test "$dmg" -ge 1
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${zips[@]}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
             gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
           else
             gh release create "$GITHUB_REF_NAME" \
               --title "Modbus MAP ${VER}" \
               --notes-file release-notes.md \
-              "${zips[@]}"
+              "${files[@]}"
           fi

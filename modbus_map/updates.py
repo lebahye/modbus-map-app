@@ -220,10 +220,18 @@ def _downloads_from_assets(assets: object) -> dict:
         url = str(asset.get("browser_download_url") or "")
         if not url:
             continue
-        if "windows" in name or name.endswith(".exe"):
+        # The setup program and the disk image are the files a person should open.
+        # A zip is only the fallback when those are not on the release.
+        if name.endswith(".exe"):
             downloads["windows"] = url
-        elif "macos" in name or "darwin" in name or name.endswith(".app.zip"):
+        elif ("windows" in name or name.endswith(".zip")) and name.endswith(".zip") and "windows" in name:
+            if not str(downloads.get("windows", "")).endswith(".exe"):
+                downloads["windows"] = url
+        elif name.endswith(".dmg"):
             downloads["macos"] = url
+        elif "macos" in name or "darwin" in name or name.endswith(".app.zip"):
+            if not str(downloads.get("macos", "")).endswith(".dmg"):
+                downloads["macos"] = url
     if sys.platform == "win32" and downloads.get("windows"):
         downloads["for_this_computer"] = downloads["windows"]
     elif sys.platform == "darwin" and downloads.get("macos"):
