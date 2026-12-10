@@ -208,6 +208,36 @@ def test_packaged_build_reads_the_public_github_release(monkeypatch):
     assert found["downloads"]["macos"].endswith("macos-arm64.zip")
     assert found["downloads"]["for_this_computer"] == found["downloads"]["macos"]
 
+    def installers(_url, _token):
+        return json.dumps(
+            {
+                "tag_name": "v9.0.0",
+                "body": "",
+                "assets": [
+                    {
+                        "name": "ModbusMAP-9.0.0-windows.zip",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-9.0.0-windows.zip",
+                    },
+                    {
+                        "name": "ModbusMAP-Setup-9.0.0.exe",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-Setup-9.0.0.exe",
+                    },
+                    {
+                        "name": "ModbusMAP-9.0.0-macos-universal.zip",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-9.0.0-macos-universal.zip",
+                    },
+                    {
+                        "name": "ModbusMAP-9.0.0.dmg",
+                        "browser_download_url": "https://github.com/lebahye/modbus-map-app/releases/download/v9.0.0/ModbusMAP-9.0.0.dmg",
+                    },
+                ],
+            }
+        )
+
+    preferred = check_for_updates(fetch_release=installers)
+    assert preferred["downloads"]["windows"].endswith("ModbusMAP-Setup-9.0.0.exe")
+    assert preferred["downloads"]["macos"].endswith(".dmg")
+
     def current_release(url, token):
         return json.dumps({"tag_name": "v" + __version__, "body": "", "assets": []})
 

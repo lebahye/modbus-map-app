@@ -217,7 +217,7 @@ python -m pytest
 
 They cover register decoding (including the four 32-bit word orders), scan fallback, template matching, PDF text, and the full discover → scan → match → live read → PDF and CSV path over Modbus TCP, RTU-over-TCP, and (on macOS and Linux) serial RTU and ASCII through a virtual serial pair. Windows has no pseudo-terminal, so that serial pair is skipped there; every other test still runs.
 
-`.github/workflows/tests.yml` is a GitHub Actions workflow for `ubuntu-latest`, `windows-latest`, and `macos-latest`. It installs from `requirements.txt` in a clean venv, runs the suite, starts the app the way the launchers do (with `--no-browser`), exports a PDF and CSV from the simulator, builds the packaged app, and smoke-tests that binary. Pushing a tag named `v*` (for example `v1.2.1`) runs `.github/workflows/release.yml`, which builds those same packages on Windows and macOS, zips each with `INSTALL.txt`, and attaches them to a GitHub Release. The macOS zip is built on `macos-latest` and is named with that runner's CPU. It is not a universal binary. Physical serial adapters are not part of either workflow.
+`.github/workflows/tests.yml` is a GitHub Actions workflow for `ubuntu-latest`, `windows-latest`, and `macos-latest`. It installs from `requirements.txt` in a clean venv, runs the suite, starts the app the way the launchers do (with `--no-browser`), exports a PDF and CSV from the simulator, builds the packaged app, and smoke-tests that binary. Pushing a tag named `v*` (for example `v1.2.2`) runs `.github/workflows/release.yml`. That builds a Windows setup program and a universal macOS disk image, checks that each one installs or mounts and that the app answers on `127.0.0.1`, and attaches them to a GitHub Release. Zips of the same programs are attached too. Physical serial adapters are not part of either workflow.
 
 ## Packaged app
 
@@ -233,8 +233,8 @@ pyinstaller packaging\ModbusMAP.spec
 pyinstaller packaging/ModbusMAP.spec
 ```
 
-- **On Windows** the spec writes a one-file console program, `dist\ModbusMAP.exe`. The console stays so a missing COM port is visible. The browser still opens. Surveys are stored in `%APPDATA%\ModbusMAP`, not beside the exe.
-- **On macOS** the spec writes `dist/ModbusMAP.app`. Run it from Finder or with `open dist/ModbusMAP.app`. The first launch may need a right-click → Open because the app is not notarized. Surveys are stored in `~/Library/Application Support/ModbusMAP`.
+- **On Windows** the spec writes a one-file program, `dist\ModbusMAP.exe`, with no console window. A `v*` tag wraps it in `ModbusMAP-Setup-<version>.exe`, which installs for the current user, adds a desktop icon, and does not remove `%APPDATA%\ModbusMAP` on uninstall.
+- **On macOS** the spec writes `dist/ModbusMAP.app`. The release disk image is universal (Apple Silicon and Intel). Drag the app onto Applications. The first launch may need a right-click → Open because the app is not notarized. Surveys are stored in `~/Library/Application Support/ModbusMAP`.
 
 The spec collects the `pymodbus` submodules and the UI files. If a frozen build reports a missing module, add it to `hiddenimports` in `packaging/ModbusMAP.spec`.
 

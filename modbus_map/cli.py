@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import os
+import subprocess
+import sys
 import threading
 import webbrowser
 
@@ -11,6 +15,42 @@ import uvicorn
 from modbus_map import __version__
 from modbus_map.paths import prepare_data_dir
 from modbus_map.server import create_app
+
+QUIT_MESSAGE = (
+    "Modbus MAP is running.\n\n"
+    "Your web browser should have opened the survey.\n\n"
+    "Leave this message open while you work.\n"
+    "Click OK or Quit when you want to quit."
+)
+
+
+def should_show_quit_window(*, frozen: bool, no_browser: bool) -> bool:
+    """Packaged launches show a Quit message instead of a console window."""
+    return bool(frozen) and not no_browser
+
+
+def wait_until_quit() -> bool:
+    """Block until the person asks to quit.
+
+    Returns False when no message could be shown, so a headless check can
+    keep the server up until the process is stopped.
+    """
+    if sys.platform == "win32":
+        message_box = ctypes.windll.user32.MessageBoxW
+        message_box.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
+        message_box.restype = ctypes.c_int
+        # OK button, information icon, bring the window forward.
+        shown = message_box(None, QUIT_MESSAGE, "Modbus MAP", 0x50040)
+        return shown == 1
+    if sys.platform == "darwin":
+        body = QUIT_MESSAGE.replace("\\", "\\\\").replace('"', "'").replace("\n", '" & return & "')
+        script = (
+            f'display dialog "{body}" buttons {{"Quit"}} '
+            'default button "Quit" with title "Modbus MAP"'
+        )
+        completed = subprocess.run(["osascript", "-e", script], check=False)
+        return completed.returncode == 0
+    return False
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -42,7 +82,19 @@ def main(argv: list[str] | None = None) -> None:
     print("Read-only. The app never sends Modbus writes.")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+
+    def serve() -> None:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+
+    frozen = bool(getattr(sys, "frozen", False))
+    if should_show_quit_window(frozen=frozen, no_browser=args.no_browser):
+        worker = threading.Thread(target=serve, name="modbus-map-http", daemon=True)
+        worker.start()
+        if wait_until_quit():
+            os._exit(0)
+        worker.join()
+        return
+    serve()
 
 
 if __name__ == "__main__":

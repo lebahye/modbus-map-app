@@ -2,6 +2,13 @@
 
 All notable changes to Modbus MAP are listed here. The version in the app is the same number.
 
+## 1.2.2 — 2026-12-10
+
+- Windows setup is one file, ModbusMAP-Setup. It installs for the current user, adds a desktop icon and a Start menu entry, and opens the survey in the browser. Uninstalling removes the program and leaves surveys in `%APPDATA%\ModbusMAP`.
+- Mac setup is a disk image. Drag Modbus MAP onto Applications. The app runs on Apple Silicon and Intel.
+- The program window has no console. Leave the small Modbus MAP message open while you work, then click OK or Quit to stop it.
+- The app still only reads. It does not write to a device.
+
 ## 1.2.1 — 2026-12-05
 
 - Test connection reports "Port is busy" when macOS says the serial port lock is "resource temporarily unavailable". That lock is the same exclusive-open failure Linux calls "busy".

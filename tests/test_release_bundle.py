@@ -32,6 +32,9 @@ def test_install_text_covers_unsigned_launch_data_and_read_only():
     assert "Apple Silicon (arm64)" in macos
     assert "not a universal" in macos
     assert "ModbusMAP.exe" in windows
+    universal = notes.install_text(platform="macos", arch="universal2")
+    assert "Apple Silicon and Intel" in universal
+    assert "not a universal" not in universal
 
 
 def test_zip_keeps_the_exe_the_app_and_install_text(tmp_path):
@@ -64,3 +67,56 @@ def test_zip_keeps_the_exe_the_app_and_install_text(tmp_path):
         alias = archive.getinfo("ModbusMAP.app/Contents/Resources/alias")
         assert stat.S_ISLNK(alias.external_attr >> 16)
         assert archive.read("ModbusMAP.app/Contents/Resources/alias") == os.fsencode(os.readlink(link / "alias"))
+
+
+def test_how_to_install_is_three_plain_lines():
+    notes = _load("release_notes", "packaging/release_notes.py")
+    text = notes.how_to_install("1.2.2")
+    lines = text.strip().splitlines()
+    assert lines[0] == "How to install"
+    assert len(lines) == 3
+    assert "ModbusMAP-Setup-1.2.2.exe" in lines[1]
+    assert "More info" in lines[1] and "Run anyway" in lines[1]
+    assert "ModbusMAP-1.2.2.dmg" in lines[2]
+    assert "right-click" in lines[2].lower()
+    assert "Open" in lines[2]
+
+
+def test_windows_setup_is_per_user_and_keeps_surveys():
+    from modbus_map.version import __version__
+
+    script = Path(__file__).resolve().parents[1].joinpath("packaging", "ModbusMAP.iss").read_text(encoding="utf-8")
+    assert f'#define MyAppVersion "{__version__}"' in script
+    assert "PrivilegesRequired=lowest" in script
+    assert "{localappdata}\\ModbusMAP" in script
+    assert "{userdesktop}\\Modbus MAP" in script
+    assert "uninstalldelete" not in script.lower()
+
+
+def test_universal_app_joins_mach_o_and_rejects_a_different_text_file(tmp_path):
+    merger = _load("make_universal_app", "packaging/make_universal_app.py")
+    arm = tmp_path / "arm"
+    intel = tmp_path / "intel"
+    dest = tmp_path / "out"
+    for root, payload in ((arm, b"\xcf\xfa\xed\xfeARM"), (intel, b"\xcf\xfa\xed\xfeX64")):
+        binary = root / "ModbusMAP.app" / "Contents" / "MacOS" / "ModbusMAP"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(payload)
+        (root / "ModbusMAP.app" / "Contents" / "Info.plist").write_text("same\n", encoding="utf-8")
+
+    def fake_lipo(arm_path, intel_path, dest_path):
+        assert arm_path.read_bytes().endswith(b"ARM")
+        assert intel_path.read_bytes().endswith(b"X64")
+        dest_path.write_bytes(b"UNIVERSAL")
+
+    merger.merge_apps(arm, intel, dest, lipo=fake_lipo)
+    assert (dest / "ModbusMAP.app" / "Contents" / "MacOS" / "ModbusMAP").read_bytes() == b"UNIVERSAL"
+    assert (dest / "ModbusMAP.app" / "Contents" / "Info.plist").read_text(encoding="utf-8") == "same\n"
+
+    (intel / "ModbusMAP.app" / "Contents" / "Info.plist").write_text("other\n", encoding="utf-8")
+    try:
+        merger.merge_apps(arm, intel, tmp_path / "bad", lipo=fake_lipo)
+    except SystemExit as exc:
+        assert "Info.plist" in str(exc)
+    else:
+        raise AssertionError("different text files were merged")
