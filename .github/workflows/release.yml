@@ -60,29 +60,50 @@ jobs:
           kill "$(cat frozen.pid)" || true
           test "$ok" = 1
 
-      - name: Build and verify the setup program
-        timeout-minutes: 15
-        shell: bash
+      - name: Install Inno Setup
+        timeout-minutes: 10
+        shell: powershell
         run: |
-          set -euo pipefail
-          curl -fsSL --max-time 120 -o innosetup.exe -L "https://github.com/jrsoftware/issrc/releases/download/is-6_3_3/innosetup-6.3.3.exe"
-          ./innosetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-          test -x "$ISCC"
-          mkdir -p release-out
-          "$ISCC" packaging/ModbusMAP.iss
-          VER="$("$PY" -c 'from modbus_map.version import __version__; print(__version__)')"
-          SETUP="release-out/ModbusMAP-Setup-${VER}.exe"
-          test -f "$SETUP"
-          powershell.exe -NoProfile -ExecutionPolicy Bypass \
-            -File "$(cygpath -w "$PWD/packaging/verify_windows_install.ps1")" \
-            -SetupExe "$(cygpath -w "$PWD/$SETUP")"
-          STAGE="${RUNNER_TEMP}/modbus-release"
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE"
-          "$PY" packaging/write_install_txt.py --platform windows --arch x86_64 --out "$STAGE/INSTALL.txt"
-          cp dist/ModbusMAP.exe "$STAGE/ModbusMAP.exe"
-          "$PY" packaging/zip_release.py "$STAGE" "release-out/ModbusMAP-${VER}-windows.zip"
+          $ErrorActionPreference = "Stop"
+          Write-Host "Installing Inno Setup with Chocolatey"
+          choco install innosetup --version=6.3.3 -y --no-progress --limit-output
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe was not installed" }
+          Write-Host "ISCC is at $iscc"
+
+      - name: Compile the setup program
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\ModbusMAP.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem release-out | ForEach-Object { Write-Host $_.Name $_.Length }
+
+      - name: Install, launch, and uninstall silently
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = & .\.venv\Scripts\python.exe -c "from modbus_map.version import __version__; print(__version__)"
+          $setup = "release-out\ModbusMAP-Setup-$ver.exe"
+          if (-not (Test-Path $setup)) { throw "Missing $setup" }
+          & packaging\verify_windows_install.ps1 -SetupExe (Resolve-Path $setup).Path
+
+      - name: Zip the plain executable
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = & .\.venv\Scripts\python.exe -c "from modbus_map.version import __version__; print(__version__)"
+          $stage = Join-Path $env:RUNNER_TEMP "modbus-release"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          & .\.venv\Scripts\python.exe packaging\write_install_txt.py --platform windows --arch x86_64 --out "$stage\INSTALL.txt"
+          Copy-Item dist\ModbusMAP.exe "$stage\ModbusMAP.exe"
+          & .\.venv\Scripts\python.exe packaging\zip_release.py $stage "release-out\ModbusMAP-$ver-windows.zip"
 
       - uses: actions/upload-artifact@v4
         with:
