@@ -113,6 +113,15 @@ def test_universal_app_joins_mach_o_and_rejects_a_different_text_file(tmp_path):
     assert (dest / "ModbusMAP.app" / "Contents" / "MacOS" / "ModbusMAP").read_bytes() == b"UNIVERSAL"
     assert (dest / "ModbusMAP.app" / "Contents" / "Info.plist").read_text(encoding="utf-8") == "same\n"
 
+    signature = "ModbusMAP.app/Contents/_CodeSignature/CodeResources"
+    (arm / signature).parent.mkdir(parents=True)
+    (intel / signature).parent.mkdir(parents=True)
+    (arm / signature).write_text("arm-sign\n", encoding="utf-8")
+    (intel / signature).write_text("intel-sign\n", encoding="utf-8")
+    signed = tmp_path / "signed"
+    merger.merge_apps(arm, intel, signed, lipo=fake_lipo)
+    assert not (signed / signature).exists()
+
     (intel / "ModbusMAP.app" / "Contents" / "Info.plist").write_text("other\n", encoding="utf-8")
     try:
         merger.merge_apps(arm, intel, tmp_path / "bad", lipo=fake_lipo)

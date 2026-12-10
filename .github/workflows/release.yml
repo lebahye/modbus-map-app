@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     name: Windows installer
@@ -22,6 +26,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install and build
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -41,25 +46,27 @@ jobs:
           test "$GOT" = "$TAG"
 
       - name: Smoke-test the executable
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
-          dist/ModbusMAP.exe --no-browser --no-simulator --port 8767 --data-dir "${RUNNER_TEMP}/frozen-data" > frozen.log 2>&1 &
+          dist/ModbusMAP.exe --headless --no-simulator --port 8767 --data-dir "${RUNNER_TEMP}/frozen-data" > frozen.log 2>&1 &
           echo $! > frozen.pid
           ok=0
           for _ in $(seq 1 40); do
-            if curl -sf http://127.0.0.1:8767/api/health; then ok=1; break; fi
+            if curl -sf --max-time 5 http://127.0.0.1:8767/api/health; then ok=1; break; fi
             sleep 0.5
           done
           kill "$(cat frozen.pid)" || true
           test "$ok" = 1
 
       - name: Build and verify the setup program
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL -o innosetup.exe -L "https://github.com/jrsoftware/issrc/releases/download/is-6_3_3/innosetup-6.3.3.exe"
-          ./innosetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          curl -fsSL --max-time 120 -o innosetup.exe -L "https://github.com/jrsoftware/issrc/releases/download/is-6_3_3/innosetup-6.3.3.exe"
+          ./innosetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
           ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           test -x "$ISCC"
           mkdir -p release-out
@@ -111,6 +118,7 @@ jobs:
           test "$GOT" = "$TAG"
 
       - name: Build Apple Silicon and Intel, then one universal app
+        timeout-minutes: 25
         shell: bash
         run: |
           set -euo pipefail
@@ -137,8 +145,10 @@ jobs:
           lipo -info dist/ModbusMAP.app/Contents/MacOS/ModbusMAP | tee lipo.txt
           grep -q arm64 lipo.txt
           grep -q x86_64 lipo.txt
+          codesign --force --deep --sign - dist/ModbusMAP.app
 
       - name: Smoke-test both CPU slices and the disk image
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
@@ -149,14 +159,14 @@ jobs:
             local port="$2"
             local dir="$3"
             if [ "$arch" = "arm64" ]; then
-              "$BIN" --no-browser --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
+              "$BIN" --headless --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
             else
-              arch -x86_64 "$BIN" --no-browser --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
+              arch -x86_64 "$BIN" --headless --no-simulator --port "$port" --data-dir "$dir" > "$dir.log" 2>&1 &
             fi
             echo $! > "$dir.pid"
             local ok=0
             for _ in $(seq 1 40); do
-              if curl -sf "http://127.0.0.1:${port}/api/health" | grep -q read_only; then ok=1; break; fi
+              if curl -sf --max-time 5 "http://127.0.0.1:${port}/api/health" | grep -q read_only; then ok=1; break; fi
               sleep 0.5
             done
             kill "$(cat "$dir.pid")" || true
@@ -178,11 +188,11 @@ jobs:
           test -d "$MOUNT/ModbusMAP.app"
           test -L "$MOUNT/Applications"
           test "$(readlink "$MOUNT/Applications")" = "/Applications"
-          "$MOUNT/ModbusMAP.app/Contents/MacOS/ModbusMAP" --no-browser --no-simulator --port 8765 --data-dir "${RUNNER_TEMP}/dmg-data" > dmg.log 2>&1 &
+          "$MOUNT/ModbusMAP.app/Contents/MacOS/ModbusMAP" --headless --no-simulator --port 8765 --data-dir "${RUNNER_TEMP}/dmg-data" > dmg.log 2>&1 &
           echo $! > dmg.pid
           ok=0
           for _ in $(seq 1 40); do
-            if curl -sf http://127.0.0.1:8765/api/health | grep -q read_only; then ok=1; break; fi
+            if curl -sf --max-time 5 http://127.0.0.1:8765/api/health | grep -q read_only; then ok=1; break; fi
             sleep 0.5
           done
           kill "$(cat dmg.pid)" || true

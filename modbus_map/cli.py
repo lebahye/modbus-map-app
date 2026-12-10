@@ -24,9 +24,9 @@ QUIT_MESSAGE = (
 )
 
 
-def should_show_quit_window(*, frozen: bool, no_browser: bool) -> bool:
+def should_show_quit_window(*, frozen: bool, no_ui: bool) -> bool:
     """Packaged launches show a Quit message instead of a console window."""
-    return bool(frozen) and not no_browser
+    return bool(frozen) and not no_ui
 
 
 def wait_until_quit() -> bool:
@@ -63,6 +63,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sim-port", type=int, default=1502, help="Built-in simulator Modbus port")
     parser.add_argument("--no-simulator", action="store_true", help="Do not start the built-in simulator")
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="No browser and no quit window. Used by install checks.",
+    )
     parser.add_argument("--data-dir", default=None, help="Where the database, logo, and scans are stored")
     args = parser.parse_args(argv)
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
@@ -80,14 +85,15 @@ def main(argv: list[str] | None = None) -> None:
     print(f"Modbus MAP {__version__}")
     print(f"Open {url}")
     print("Read-only. The app never sends Modbus writes.")
-    if not args.no_browser:
+    no_ui = args.no_browser or args.headless
+    if not no_ui:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
 
     def serve() -> None:
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
     frozen = bool(getattr(sys, "frozen", False))
-    if should_show_quit_window(frozen=frozen, no_browser=args.no_browser):
+    if should_show_quit_window(frozen=frozen, no_ui=no_ui):
         worker = threading.Thread(target=serve, name="modbus-map-http", daemon=True)
         worker.start()
         if wait_until_quit():

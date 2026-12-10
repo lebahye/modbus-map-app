@@ -52,7 +52,11 @@ def merge_apps(arm_root: Path, intel_root: Path, dest_root: Path, lipo=_default_
     if dest_root.exists():
         shutil.rmtree(dest_root)
     dest_root.mkdir(parents=True)
-    names = _relative_files(arm_root) | _relative_files(intel_root)
+    names = {
+        name
+        for name in _relative_files(arm_root) | _relative_files(intel_root)
+        if "/_CodeSignature/" not in f"/{name}" and not name.endswith("/_CodeSignature")
+    }
     for name in sorted(names):
         arm = arm_root / name
         intel = intel_root / name

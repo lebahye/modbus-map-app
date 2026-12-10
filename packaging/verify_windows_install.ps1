@@ -25,11 +25,24 @@ if (-not (Test-Path $SetupExe)) {
     throw "Setup file not found: $SetupExe"
 }
 
-Write-Host "Installing $SetupExe"
-$install = Start-Process -FilePath $SetupExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait -PassThru
-if ($install.ExitCode -ne 0) {
-    throw "Installer exit code $($install.ExitCode)"
+function Invoke-TimedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string[]]$ArgumentList = @(),
+        [int]$TimeoutSeconds = 180
+    )
+    $process = Start-Process -FilePath $File -ArgumentList $ArgumentList -PassThru -WindowStyle Hidden
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        throw "Timed out after $TimeoutSeconds seconds: $File"
+    }
+    if ($process.ExitCode -ne 0) {
+        throw "$File exit code $($process.ExitCode)"
+    }
 }
+
+Write-Host "Installing $SetupExe"
+Invoke-TimedProcess -File $SetupExe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/CURRENTUSER" -TimeoutSeconds 180
 
 $exe = Join-Path $env:LOCALAPPDATA "ModbusMAP\ModbusMAP.exe"
 $unins = Join-Path $env:LOCALAPPDATA "ModbusMAP\unins000.exe"
@@ -52,8 +65,8 @@ if ($target -ne $exe) {
     throw "Desktop shortcut points at '$target', expected '$exe'"
 }
 
-Write-Host "Starting Modbus MAP"
-$app = Start-Process -FilePath $exe -PassThru
+Write-Host "Starting Modbus MAP without a window or a browser"
+$app = Start-Process -FilePath $exe -ArgumentList "--headless" -PassThru -WindowStyle Hidden
 try {
     Wait-Health
     Write-Host "Health check passed"
@@ -71,10 +84,7 @@ if (-not (Test-Path $data)) {
 }
 
 Write-Host "Uninstalling"
-$remove = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
-if ($remove.ExitCode -ne 0) {
-    throw "Uninstall exit code $($remove.ExitCode)"
-}
+Invoke-TimedProcess -File $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-" -TimeoutSeconds 180
 Start-Sleep -Seconds 1
 if (Test-Path $exe) {
     throw "Uninstall left the program in place: $exe"
