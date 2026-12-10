@@ -60,17 +60,19 @@ jobs:
           kill "$(cat frozen.pid)" || true
           test "$ok" = 1
 
-      - name: Install Inno Setup
-        timeout-minutes: 10
+      - name: Find Inno Setup
+        timeout-minutes: 2
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          Write-Host "Installing Inno Setup with Chocolatey"
-          choco install innosetup --version=6.3.3 -y --no-progress --limit-output
-          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe was not installed" }
-          Write-Host "ISCC is at $iscc"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "Inno Setup is not on the image; installing the current Chocolatey package"
+            choco install innosetup -y --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe was not found" }
+          Write-Host "ISCC is at $iscc version $((Get-Item $iscc).VersionInfo.ProductVersion)"
 
       - name: Compile the setup program
         timeout-minutes: 5
