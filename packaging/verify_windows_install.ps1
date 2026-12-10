@@ -66,10 +66,21 @@ if ($target -ne $exe) {
 }
 
 Write-Host "Starting Modbus MAP without a window or a browser"
-$app = Start-Process -FilePath $exe -ArgumentList "--headless" -PassThru -WindowStyle Hidden
+Unblock-File -Path $exe -ErrorAction SilentlyContinue
+$outLog = Join-Path $env:RUNNER_TEMP "modbus-installed.out"
+$errLog = Join-Path $env:RUNNER_TEMP "modbus-installed.err"
+# UseShellExecute must stay false so --headless is passed and no security prompt waits.
+$app = Start-Process -FilePath $exe -ArgumentList "--headless" -WorkingDirectory (Split-Path $exe) -PassThru -NoNewWindow -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 try {
     Wait-Health
     Write-Host "Health check passed"
+} catch {
+    Write-Host "Process exited: $($app.HasExited) code: $($app.ExitCode)"
+    Get-Process ModbusMAP -ErrorAction SilentlyContinue | Format-Table Id,ProcessName,StartTime | Out-String | Write-Host
+    foreach ($log in @($outLog, $errLog)) {
+        if (Test-Path $log) { Write-Host "---- $log ----"; Get-Content $log }
+    }
+    throw
 } finally {
     if (-not $app.HasExited) {
         Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
